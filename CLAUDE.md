@@ -77,6 +77,8 @@ the **Customer list** status button at the top of the screen (both apps work the
 - Customers sync first (a new customer needs its website id before its tags or sales can go up).
 - Tags are written on the tablet only (tag numbers come from the tablet's `nextTag`). The shop computer
   shows each customer's tags on its Customers tab and doesn't change them.
+- Tags also carry the tablet's Finished mark (`finished`, when the work was done) and Paid-ahead mark
+  (`paid`), separate from `status`; the shop computer shows them. 1.18 resends marked tags once (`marksSent`).
 - A clash on a tag: a paid tag stays paid, otherwise the newer edit wins; the website decides and both
   registers take its copy. An unsent local edit is never overwritten by a pull.
 - If the website doesn't have an endpoint yet (404), the apps treat it as "not set up" and keep data.

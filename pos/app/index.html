@@ -950,7 +950,7 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
   // isn't linked to the website list.
   const tagsOf = (c) => S.tags.filter((t) => (t.customerId && c.remoteId && t.customerId === c.remoteId)
     || (!t.customerId && t.customer && ((t.customer.phone && phoneDigits(t.customer.phone) === phoneDigits(c.phone)) || (t.customer.email && c.email && t.customer.email.toLowerCase() === c.email.toLowerCase()))));
-  const tagLate = (t) => t.status !== "closed" && t.due && t.due < today();
+  const tagLate = (t) => t.status !== "closed" && !t.finished && t.due && t.due < today();
   function tagDue(t) {
     if (!t.due) return "No due date";
     const d = new Date(t.due + "T12:00"), diff = Math.round((d - new Date(today() + "T12:00")) / 864e5);
@@ -958,10 +958,10 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
     return diff < 0 ? `Overdue · was due ${nice}` : diff === 0 ? `Due today · ${nice}` : diff === 1 ? `Due tomorrow · ${nice}` : `Due ${nice}`;
   }
   function tagCardHtml(t) {
-    const [cls, label] = t.status === "closed" ? ["good", "Paid"] : t.status === "register" ? ["warn", "Being paid on the tablet"] : tagLate(t) ? ["bad", "Overdue"] : ["plain", "Open"];
+    const [cls, label] = t.status === "closed" ? ["good", "Paid"] : t.status === "register" ? ["warn", "Being paid on the tablet"] : t.finished ? ["good", "Finished · ready for pickup"] : tagLate(t) ? ["bad", "Overdue"] : ["plain", "Open"];
     const fmt = (iso) => new Date(iso).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
     return `<div class="tagcard ${t.status === "closed" ? "closed" : ""}"><div class="in">
-        <div class="top"><b>Tag #${t.no || "?"}</b><span class="pill ${cls}">${label}</span>
+        <div class="top"><b>Tag #${t.no || "?"}</b><span class="pill ${cls}">${label}</span>${t.paid && t.status !== "closed" ? ` <span class="pill good">Paid ahead</span>` : ""}
           ${t.status !== "closed" ? `<span class="small ${tagLate(t) ? "late" : "muted"}">${esc(tagDue(t))}${t.rush ? " · RUSH" : ""}</span>` : ""}
           <span class="money" style="margin-left:auto;font-weight:700">${m(t.total || 0)}${t.status !== "closed" && t.unpriced && t.unpriced.length ? "+" : ""}</span></div>
         <div class="items">${t.lines && t.lines.length ? t.lines.map((l) => esc(`${l.qty > 1 ? l.qty + " × " : ""}${l.name}${l.measure ? " " + l.measure : ""}`)).join(" · ") : '<span class="muted">Nothing ticked yet</span>'}</div>

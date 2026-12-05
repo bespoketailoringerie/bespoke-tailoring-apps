@@ -726,6 +726,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
             items: t.items || {}, others: t.others || [], notes: t.notes || "",
             lines, total: t.status === "closed" && t.total ? t.total : sum, unpriced: unset,
             closedAt: t.closedAt || null, receiptNo: t.receiptNo != null ? String(t.receiptNo) : null,
+            finished: t.finished || null, paid: t.paid || null,
             edited: t.updated || t.opened,
           };
         },
@@ -736,6 +737,9 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
           if (!t) { t = { id: w.id }; tags.push(t); }
           Object.assign(t, { no: w.no, status: w.status, opened: w.opened, due: w.due, noDue: w.noDue, rush: w.rush || 0, items: w.items, others: w.others, notes: w.notes, closedAt: w.closedAt, receiptNo: w.receiptNo, rev: w.rev, updated: w.edited });
           if (c) t.customerId = c.id;
+          // Finished and Paid marks: only from a website that keeps them (older ones leave the fields out).
+          if ("finished" in w) { if (w.finished) t.finished = w.finished; else delete t.finished; }
+          if ("paid" in w) { if (w.paid) t.paid = w.paid; else delete t.paid; }
           if (w.status === "closed" && w.total) t.total = w.total;
           if (w.no && w.no >= settings.nextTag) settings.nextTag = w.no + 1;
         },
@@ -747,6 +751,8 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
     });
     // The first time, send every tag already on this tablet.
     if (!tagState.seeded) { tagState.dirty = [...new Set([...(tagState.dirty || []), ...tags.filter((t) => t.no).map((t) => t.id)])]; tagState.seeded = true; writeLocal(); }
+    // Once (1.18): resend tags marked Finished or Paid, so the website gets those marks before anything is pulled back.
+    if (!tagState.marksSent) { tagState.dirty = [...new Set([...(tagState.dirty || []), ...tags.filter((t) => t.no && (t.finished || t.paid)).map((t) => t.id)])]; tagState.marksSent = true; writeLocal(); }
   }
   function linkBadge() {
     const b = document.getElementById("link-btn"); if (!b || !sync) return;
