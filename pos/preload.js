@@ -15,4 +15,11 @@ contextBridge.exposeInMainWorld("pos", {
   info: () => ipcRenderer.invoke("app:info"),
   drawerPorts: () => ipcRenderer.invoke("drawer:ports"),
   openDrawer: (port) => ipcRenderer.invoke("drawer:open", port),
+  printerStatus: () => ipcRenderer.invoke("equipment:printers"),
+  dayFolderDefault: () => ipcRenderer.invoke("dayfiles:default"),
+  chooseDayFolder: () => ipcRenderer.invoke("dayfiles:choose"),
+  openDayFolder: (folder) => ipcRenderer.invoke("dayfiles:open", folder),
+  writeDayFiles: (opts) => ipcRenderer.invoke("dayfiles:write", opts),
+  quit: () => ipcRenderer.invoke("app:quit"),
+  shutdown: () => ipcRenderer.invoke("system:shutdown"),
 });

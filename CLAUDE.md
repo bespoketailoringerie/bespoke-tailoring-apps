@@ -126,6 +126,38 @@ the **Customer list** status button at the top of the screen (both apps work the
   printer is missing or the silent print fails, `main.js` falls back to the print window. Test print
   button. Labels and the schedule still use the print window.
 
+## Equipment check
+
+- Settings > Equipment (first panel) shows receipt printer, cash drawer, barcode scanner, card reader
+  and website, each OK / Check / Problem / Off, with Test print / Open drawer buttons and Check again.
+  It also runs ~2.5 s after the register opens (setting `equipCheck`, default on): all fine → a toast;
+  a problem → the "Equipment check" window.
+- Printer: `equipment:printers` in `main.js` asks Windows (Win32_Printer: WorkOffline, PrinterStatus,
+  DetectedErrorState) about the printer chosen in `receiptPrinter`. Drawer: its COM port is present.
+  Scanner: can't be detected until it scans; a fast keyboard-wedge scan sets `UI.lastScan`, and a scan
+  on Settings or in the check window only tests (no lookup). Card reader: `card.check()` through the
+  website, which can't yet tell whether the reader itself is on (that would need the website to ask
+  Merchant360 GET /terminal/devices). Website: the customer-list sync status.
+
+## Receipts
+
+- Logo at the top (`receiptLogo`, default on): `RECEIPT_LOGO` is a pure black-and-white, see-through
+  PNG sized for 80 mm thermal paper (384 dots wide); `BRAND_LOGO` (the header's color logo) is used for
+  letter paper; emailed receipts link `<websiteUrl>/images/logo-small.png` (mail apps block embedded
+  images).
+
+## End of day
+
+- "Close the day…" (Sales tab when showing today, and Settings > End of day) opens a checklist:
+  clock out anyone still in, the closing drawer count (optional, links to Staff > Cash drawer), and the
+  day's totals. Closing saves `<day> sales.csv` (same columns as Export), `<day> returns.csv` (if any)
+  and `<day> summary.csv` to the daily sales folder in a month subfolder, makes a backup, optionally
+  prints an END OF DAY slip, then offers Open the folder / Close the register / Shut down the computer
+  (`shutdown /s /t 15`).
+- Folder: `dayFolder` setting, default `Documents\Bespoke Register\Daily sales` (`dayfiles:*` in
+  `main.js`, file names checked). `S.dayExports[day] = { at, dir, n, auto }`; when the register opens it
+  saves any of the last 14 days that weren't saved, or changed since (`n` = activity count).
+
 ## Testing
 
 - Opening `pos/app/index.html` in a browser runs a **preview** with sample items, sales, staff and

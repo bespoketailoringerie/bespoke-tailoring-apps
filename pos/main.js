@@ -155,6 +155,53 @@ ipcMain.handle("web:products", async (_e, base) => {
 
 ipcMain.handle("app:info", () => ({ version: app.getVersion(), dataFile: dataFile(), installed: true }));
 
+// ---------- Equipment status (Settings > Equipment, and the check when the register opens) ----------
+// Each printer's state from Windows: ready, offline (unplugged or off), out of paper, lid open...
+const PRINTER_ERRORS = { 3: "Low on paper", 4: "Out of paper", 7: "Lid open", 8: "Paper jam", 9: "Offline", 10: "Needs attention" };
+ipcMain.handle("equipment:printers", async () => {
+  const r = await powershell(
+    "$ErrorActionPreference='SilentlyContinue';" +
+    "@(Get-CimInstance Win32_Printer | ForEach-Object { [pscustomobject]@{name=$_.Name;offline=[bool]$_.WorkOffline;status=[int]$_.PrinterStatus;err=[int]$_.DetectedErrorState;port=$_.PortName} }) | ConvertTo-Json -Compress");
+  if (!r.ok) return { ok: false, printers: [] };
+  let j = []; try { j = JSON.parse(r.out.trim() || "[]"); } catch {}
+  if (!Array.isArray(j)) j = [j];
+  return { ok: true, printers: j.filter(Boolean).map((p) => {
+    const problem = p.offline || p.status === 7 || p.err === 9 ? "Offline" : PRINTER_ERRORS[p.err] || (p.status === 6 ? "Stopped" : "");
+    return { name: p.name, port: p.port || "", problem };
+  }) };
+});
+
+// ---------- End of day: the day's sales go to a folder on this computer ----------
+const dayFolder = (folder) => folder || path.join(app.getPath("documents"), "Bespoke Register", "Daily sales");
+ipcMain.handle("dayfiles:default", () => dayFolder(""));
+ipcMain.handle("dayfiles:choose", async () => {
+  const r = await dialog.showOpenDialog(win, { title: "Choose where the day's sales are saved", properties: ["openDirectory", "createDirectory"] });
+  return r.canceled ? null : r.filePaths[0];
+});
+ipcMain.handle("dayfiles:open", (_e, folder) => { const d = dayFolder(folder); fs.mkdirSync(d, { recursive: true }); return shell.openPath(d); });
+// files: [{ name, text }] written into <folder>\<sub> (sub is the month, e.g. 2026-12). Names are checked.
+ipcMain.handle("dayfiles:write", (_e, { folder, sub, files }) => {
+  try {
+    const safe = (n) => /^[\w .()-]{1,120}$/.test(String(n || ""));
+    if (!safe(sub) || !Array.isArray(files) || !files.length || !files.every((f) => safe(f.name))) return { ok: false, error: "Those file names aren't allowed." };
+    const dir = path.join(dayFolder(folder), sub);
+    fs.mkdirSync(dir, { recursive: true });
+    const written = [];
+    for (const f of files) { const t = path.join(dir, f.name); fs.writeFileSync(t, (/\.csv$/i.test(f.name) ? "\ufeff" : "") + String(f.text || "")); written.push(t); }
+    return { ok: true, dir, files: written };
+  } catch (e) {
+    return { ok: false, error: "Couldn't save the day's sales. Check that the folder in Settings exists and the computer isn't out of space." };
+  }
+});
+ipcMain.handle("app:quit", () => { setTimeout(() => app.quit(), 300); return true; });
+ipcMain.handle("system:shutdown", async () => {
+  if (process.platform !== "win32") return { ok: false, error: "Only on the shop's Windows computer." };
+  return new Promise((resolve) => execFile("shutdown.exe", ["/s", "/t", "15"], { windowsHide: true }, (e) => {
+    if (e) return resolve({ ok: false, error: "Windows didn't start the shutdown. Shut down from the Start menu." });
+    resolve({ ok: true }); setTimeout(() => app.quit(), 500);
+  }));
+});
+
 // Cash drawer on a USB trigger (e.g. Volcora): Windows shows the trigger as a serial (COM) port, and
 // sending it a few bytes pops the drawer. Done through Windows PowerShell so no extra modules are needed.
 const { execFile } = require("node:child_process");
