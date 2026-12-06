@@ -91,7 +91,16 @@ ipcMain.handle("csv:save", async (_e, { name, csv }) => {
 });
 
 // Print a receipt: a hidden window loads the receipt page and opens the printer dialog.
-ipcMain.handle("receipt:print", async (_e, { html, paper }) => {
+// The computer's printers, for choosing the receipt printer in Settings.
+ipcMain.handle("printers:list", async () => {
+  try {
+    const list = await win.webContents.getPrintersAsync();
+    return { ok: true, printers: list.map((p) => ({ name: p.name, label: p.displayName || p.name, isDefault: !!p.isDefault })) };
+  } catch { return { ok: false, printers: [] }; }
+});
+// printer: print straight to that printer with no Windows print window (falls back to the window if
+// that printer can't be used).
+ipcMain.handle("receipt:print", async (_e, { html, paper, printer }) => {
   const pw = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
   // Load the receipt from a file next to the app's bundled fonts, so it prints in the shop's typefaces.
   const fontsCss = require("node:url").pathToFileURL(path.join(__dirname, "app", "fonts", "fonts.css")).href;
@@ -100,12 +109,19 @@ ipcMain.handle("receipt:print", async (_e, { html, paper }) => {
   await pw.loadFile(page);
   await pw.webContents.executeJavaScript("document.fonts.ready.then(() => true)").catch(() => {});
   const pageSize = paper === "letter" ? "Letter" : { width: 80000, height: 297000 };
-  return new Promise((resolve) => {
-    pw.webContents.print({ silent: false, printBackground: true, pageSize, margins: { marginType: "none" } }, (ok, reason) => {
-      pw.destroy();
-      resolve(ok ? { ok: true } : { ok: false, error: reason === "cancelled" ? "" : "The printer didn't respond. Check that it's on and connected." });
-    });
-  });
+  const once = (opts) => new Promise((resolve) => pw.webContents.print({ printBackground: true, pageSize, margins: { marginType: "none" }, ...opts }, (ok, reason) => resolve({ ok, reason })));
+  let r = { ok: false, reason: "" };
+  if (printer) {
+    const known = (await pw.webContents.getPrintersAsync().catch(() => [])).some((p) => p.name === printer);
+    if (known) r = await once({ silent: true, deviceName: printer });
+  }
+  let note = "";
+  if (!r.ok) {
+    if (printer) note = `Couldn't print straight to "${printer}". Choose a printer here, and check the receipt printer in Settings.`;
+    r = await once({ silent: false });
+  }
+  pw.destroy();
+  return r.ok ? { ok: true, note } : { ok: false, error: r.reason === "cancelled" ? "" : "The printer didn't respond. Check that it's on and connected." };
 });
 
 // Email a receipt through the shop's Gmail account (needs a Google app password, set in Settings).

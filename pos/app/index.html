@@ -636,6 +636,8 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
         lowStock: 2,
         receiptFooter: "Thank you for visiting Bespoke Tailoring.",
         paper: "80mm",
+        // Receipt printer to print to without the Windows print window ("" = ask each time).
+        receiptPrinter: "",
         websiteUrl: "https://ilovemisspookie.netlify.app",
         // This computer's key for the website's customer list (POS_APP_KEY in Netlify).
         syncKey: "",
@@ -794,8 +796,33 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
   }
   async function printReceipt(rec) {
     if (PREVIEW) return toast("In the installed app, this opens the receipt printer.");
-    const r = await pos.printReceipt(receiptDoc(rec), S.settings.paper);
-    if (r && r.ok) toast("Sent to the printer.");
+    const r = await pos.printReceipt(receiptDoc(rec), S.settings.paper, S.settings.receiptPrinter || "");
+    if (r && r.ok) toast(r.note || "Sent to the printer.", !!r.note);
+    else if (r && r.error) toast(r.error, true);
+  }
+  function printerSettingsHtml() {
+    const s = S.settings; const list = UI.printers || [];
+    if (!UI.printers && !UI.printersLooked) { UI.printersLooked = true; setTimeout(findPrinters, 0); }
+    const opts = [`<option value="">Ask each time (Windows print window)</option>`,
+      ...list.map((x) => `<option value="${esc(x.name)}" ${x.name === s.receiptPrinter ? "selected" : ""}>${esc(x.label)}${x.isDefault ? " (Windows default)" : ""}</option>`),
+      s.receiptPrinter && !list.some((x) => x.name === s.receiptPrinter) ? `<option value="${esc(s.receiptPrinter)}" selected>${esc(s.receiptPrinter)}${UI.printers ? " (not found)" : ""}</option>` : ""];
+    return `<div style="display:grid;gap:6px"><span class="label">Print receipts on</span>
+      <div class="row"><select id="rcp-printer" data-in="receipt-printer" style="flex:1;min-width:240px">${opts.join("")}</select>
+      <button class="btn" data-act="rcp-test" ${s.receiptPrinter ? "" : "disabled"}>Test print</button></div>
+      <span class="small muted">Choose the receipt printer to print straight to it when you press Print, with no Windows print window.</span></div>`;
+  }
+  async function findPrinters() {
+    if (PREVIEW || !pos.listPrinters) { UI.printers = []; return render(); }
+    const r = await pos.listPrinters().catch(() => ({ printers: [] }));
+    UI.printers = r.printers || [];
+    render();
+  }
+  async function testPrint() {
+    if (PREVIEW) return toast("In the installed app, this prints a test receipt.");
+    const w = S.settings.paper === "letter" ? "360px" : "72mm";
+    const doc = `<!doctype html><html><head><meta charset="utf-8"><title>Test</title><style>@page{margin:3mm}body{margin:0;background:#fff}.wrap{width:${w};margin:0 auto}${receiptCss}</style></head><body><div class="wrap" style="text-align:center"><div class="rc-b rc-big">Bespoke Tailoring</div><div class="rc-hr"></div><div>Test print</div><div class="small">${esc(new Date().toLocaleString())}</div><div class="rc-hr"></div><div>If you can read this, receipts will print here.</div></div></body></html>`;
+    const r = await pos.printReceipt(doc, S.settings.paper, S.settings.receiptPrinter || "");
+    if (r && r.ok) toast(r.note || "Test sent to the printer.", !!r.note);
     else if (r && r.error) toast(r.error, true);
   }
   async function emailReceipt(rec, to) {
@@ -1719,7 +1746,8 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
         <div style="display:grid;gap:18px">
           <section class="panel"><div class="in"><h3 class="banner">Shop &amp; receipts</h3>${fld("shopName", "Shop name")}${fld("address", "Address")}<div class="grid2">${fld("phone", "Phone")}${fld("email", "Email")}</div>
             <label class="f"><span>Message at the bottom of receipts</span><textarea id="set-receiptFooter" rows="3" data-in="set" data-k="receiptFooter" placeholder="e.g. your return policy">${esc(s.receiptFooter)}</textarea></label>
-            <div><span class="label">Receipt paper</span><div class="seg" style="margin-top:6px"><button data-act="set-paper" data-v="80mm" aria-pressed="${s.paper !== "letter"}">Receipt printer (80 mm)</button><button data-act="set-paper" data-v="letter" aria-pressed="${s.paper === "letter"}">Regular printer paper</button></div></div></div></section>
+            <div><span class="label">Receipt paper</span><div class="seg" style="margin-top:6px"><button data-act="set-paper" data-v="80mm" aria-pressed="${s.paper !== "letter"}">Receipt printer (80 mm)</button><button data-act="set-paper" data-v="letter" aria-pressed="${s.paper === "letter"}">Regular printer paper</button></div></div>
+            ${printerSettingsHtml()}</div></section>
           <section class="panel"><div class="in"><h3 class="banner">Staff</h3>
             <div><span class="label">Pay week starts on</span><div class="seg" style="margin-top:6px"><button data-act="set-week" data-v="0" aria-pressed="${Number(s.weekStart) !== 1}">Sunday</button><button data-act="set-week" data-v="1" aria-pressed="${Number(s.weekStart) === 1}">Monday</button></div></div>
             <div style="display:grid;gap:6px"><span class="label">Shop hours (for the schedule)</span>
@@ -2638,6 +2666,7 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
     // settings
     "set-week": (el) => { S.settings.weekStart = Number(el.dataset.v); persist(); render(); },
     "drw-ports": () => findDrawerPorts(),
+    "rcp-test": () => testPrint(),
     "drw-test": () => popDrawer(false),
     "drw-open": () => popDrawer(false),
     "set-paper": (el) => { S.settings.paper = el.dataset.v; persist(); render(); },
@@ -2824,6 +2853,7 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
     else if (kind === "note-by") UI.noteBy = val;
     else if (kind === "drawer-by") UI.drawerBy = val;
     else if (kind === "drawer-auto") { S.settings.drawerAuto = el.checked; persist(); }
+    else if (kind === "receipt-printer") { S.settings.receiptPrinter = val; persist(); render(); }
     else if (kind === "drawer-port") { S.settings.drawerPort = val; persist(); render(); if (val) popDrawer(false); }
     else if (kind === "drawer-note") UI.drawerNote = val;
     else if (kind === "clerk") UI.clerkId = val;

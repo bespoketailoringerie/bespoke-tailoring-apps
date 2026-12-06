@@ -115,6 +115,17 @@ the **Customer list** status button at the top of the screen (both apps work the
   payment window, and when a cash refund is recorded. Staff >
   Cash drawer has an Open drawer button for counting. Settings keys `drawerPort`, `drawerAuto`.
 
+## Receipt printer
+
+- The shop's receipt printer is an SPRT 80 mm thermal printer (Windows shows "SPRT SP-EP"), driver
+  `SP-DRV2157Win.exe` ("80mm Series Printer", POS88EN.inf). Windows first saw it as a plain USB device,
+  with no USB001 port; it was fixed by switching its Device Manager driver to "USB Printing Support".
+  Printing preferences: paper 72 x 297 mm, Cutting "(Doc) Full Cut".
+- Settings > Shop & receipts > "Print receipts on" (`receiptPrinter`): receipts print straight to that
+  printer (`webContents.print` silent with `deviceName`); empty = the Windows print window. If the
+  printer is missing or the silent print fails, `main.js` falls back to the print window. Test print
+  button. Labels and the schedule still use the print window.
+
 ## Testing
 
 - Opening `pos/app/index.html` in a browser runs a **preview** with sample items, sales, staff and
