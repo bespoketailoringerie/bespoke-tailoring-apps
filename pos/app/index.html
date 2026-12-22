@@ -155,6 +155,8 @@ label.f > span, .label { font-family: var(--f-mono); font-weight: 700; font-size
 .pill.warn { background: var(--warn-soft); color: var(--warn); }
 .pill.bad { background: var(--red); color: var(--bg); }
 .pill.plain { background: var(--gold); color: var(--ink); }
+.service.gift { border-style: dashed; }
+.service.gift .small { display: block; font-size: 11px; opacity: .8; }
 .equip { display: grid; gap: 0; border-top: 1px solid var(--rule); }
 .equip-row, .close-step { display: grid; grid-template-columns: 84px 1fr auto; gap: 12px; align-items: center; padding: 9px 0; border-bottom: 1px solid var(--rule); }
 .equip-row .pill, .close-step .pill { justify-self: start; }
@@ -388,6 +390,7 @@ table.mkup td { padding-block: 6px; }
 <script src="customer-sync.js"></script>
 <script src="tag-sync.js"></script>
 <script src="card-pay.js"></script>
+<script src="gift-cert.js"></script>
 <script>// Money math for the register. All amounts are whole cents.
 (function (root) {
   const pct = (v) => Math.max(0, Math.min(100, Number(v) || 0));
@@ -419,11 +422,13 @@ table.mkup td { padding-block: 6px; }
   // lines: [{ price, qty, disc, taxable }], cartDisc: discount, taxRate: percent
   function totals(lines, cartDisc, taxRate) {
     const gross = lines.map((l) => l.price * l.qty);
-    const lineDisc = lines.map((l, i) => discountOf(gross[i], l.disc));
+    // Lines marked noDisc (gift certificates) never take a discount.
+    const lineDisc = lines.map((l, i) => (l.noDisc ? 0 : discountOf(gross[i], l.disc)));
     const afterLine = gross.map((g, i) => g - lineDisc[i]);
-    const subAfterLine = afterLine.reduce((a, b) => a + b, 0);
+    const discBase = afterLine.map((a, i) => (lines[i].noDisc ? 0 : a));
+    const subAfterLine = discBase.reduce((a, b) => a + b, 0);
     const cartOff = discountOf(subAfterLine, cartDisc);
-    const cartShare = allocate(cartOff, afterLine);
+    const cartShare = allocate(cartOff, discBase);
     const net = afterLine.map((a, i) => a - cartShare[i]);
     const rate = Math.max(0, Number(taxRate) || 0);
     const tax = net.map((n, i) => (lines[i].taxable ? Math.round((n * rate) / 100) : 0));
@@ -690,6 +695,7 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
     for (const k of ["items", "customers", "sales", "returns", "stockLog", "staff", "punches", "notes", "drawers", "shifts", "tags"]) if (!Array.isArray(S[k])) S[k] = [];
     if (!S.sync || typeof S.sync !== "object") S.sync = { cursor: null, outbox: [] };
     if (!S.dayExports || typeof S.dayExports !== "object") S.dayExports = {};
+    if (!S.giftSync || typeof S.giftSync !== "object") S.giftSync = { queue: [] };
   }
 
   async function persist() {
@@ -736,7 +742,7 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
     return { cls: "good", text: "In stock" };
   }
   function cartTotals() {
-    return L.totals(UI.cart.map((l) => ({ price: l.price, qty: l.qty, disc: l.disc, taxable: l.taxable })), UI.cartDisc, S.settings.taxRate);
+    return L.totals(UI.cart.map((l) => ({ price: l.price, qty: l.qty, disc: l.disc, taxable: l.taxable, noDisc: !!l.gift })), UI.cartDisc, S.settings.taxRate);
   }
   const discLabel = (d) => (!d || !d.value ? "" : d.type === "%" ? `${d.value}% off` : `${m(d.value)} off`);
   function logStock(itemId, key, change, reason) { S.stockLog.push({ at: new Date().toISOString(), itemId, key, change, reason }); }
@@ -794,7 +800,10 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
       if (rec.tax) body += row(`Sales tax ${S.settings.taxRate}%`, m(rec.tax));
       body += row("TOTAL", m(rec.total), "rc-b rc-big");
       body += `<div class="rc-hr"></div>`;
-      for (const p of rec.payments) body += row(esc(p.method) + (p.ref ? ` (${esc(p.ref)})` : ""), m(p.amount));
+      for (const p of rec.payments) {
+        body += row(esc(p.method) + (p.ref ? ` (${esc(p.ref)})` : ""), m(p.amount));
+        if (p.gift && p.gift.left != null) body += row("&nbsp;&nbsp;Left on the certificate", m(p.gift.left));
+      }
       if (rec.change) body += row("Change", m(rec.change));
     }
     const bc = rec.kind !== "return" && Number.isInteger(rec.no) && !forEmail ? `<div class="rc-bc">${barcodeSvg(L.receiptCode(rec.no), { h: 34, width: codeWidth(L.receiptCode(rec.no)) })}</div>` : "";
@@ -858,6 +867,8 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
   // ---------- the website's customer list ----------
   let sync = null;
   let card = null;   // the card reader, through the website (shared/card-pay.js)
+  let gifts = null;  // gift certificate balances, through the website (shared/gift-cert.js)
+  const G = window.GiftCerts || null;
   const CARD_PENDING = "bespoke-card-pending";
   function startSync() {
     if (PREVIEW || !window.CustomerSync) return;
@@ -874,15 +885,20 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
     });
     startTagSync();
     if (window.CardPay) { card = window.CardPay.createCardPay({ base: S.settings.websiteUrl, key: S.settings.syncKey }); if (S.settings.syncKey) card.check().then(checkCardLeftover); }
+    if (G) {
+      gifts = G.createGiftCerts({ base: S.settings.websiteUrl, key: S.settings.syncKey, adapter: { state: () => S.giftSync, saveState: (st) => { S.giftSync = st; persist(); } } });
+      if (S.settings.syncKey) gifts.check().then(() => gifts.flush()).catch(() => {});
+    }
     if (S.settings.syncKey) syncAll();
     setInterval(() => { configureSync(); if (S.settings.syncKey) syncAll(); }, 2 * 60 * 1000);
   }
   // Customers first, then the tablet's alteration tags.
-  const syncAll = () => (tagSync ? tagSync.syncNow() : sync.syncNow());
+  const syncAll = () => { if (gifts && S.settings.syncKey) gifts.flush().catch(() => {}); return tagSync ? tagSync.syncNow() : sync.syncNow(); };
   function configureSync() {
     sync.configure({ base: S.settings.websiteUrl, key: S.settings.syncKey });
     if (card && (card._base !== S.settings.websiteUrl || card._key !== S.settings.syncKey)) { card._base = S.settings.websiteUrl; card._key = S.settings.syncKey; card.configure({ base: S.settings.websiteUrl, key: S.settings.syncKey }); if (S.settings.syncKey) card.check(); }
     if (tagSync) tagSync.configure({ base: S.settings.websiteUrl, key: S.settings.syncKey });
+    if (gifts) gifts.configure({ base: S.settings.websiteUrl, key: S.settings.syncKey });
   }
 
   // ---------- alteration tags from the website ----------
@@ -1126,6 +1142,8 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
         <div class="services" ${UI.cat === CUSTOM ? "hidden" : ""}><span class="label">Alterations &amp; custom</span>
           ${svc.map((s, i) => `<button class="service" data-act="service" data-i="${i}">${esc(s.name)}<span class="money">${m(s.price)}</span></button>`).join("")}
           <button class="service" data-act="custom">+ Custom amount</button>
+          <button class="service gift" data-act="gift-sell">Gift certificate<span class="small">Sell one</span></button>
+          <button class="service gift" data-act="gift-find">Check a gift certificate<span class="small">Balance &amp; history</span></button>
         </div>
         ${UI.cat === CUSTOM ? `<div class="find plfind"><input type="search" id="plfind" placeholder="Find a price code, or a garment like Shirt or 3 Piece" value="${esc(UI.plSearch || "")}" data-in="plsearch" autocomplete="off" spellcheck="false">
           <span class="small muted" id="plcount">${plCountText()}</span></div>
@@ -1230,10 +1248,10 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
           const it = l.itemId && itemById(l.itemId);
           const left = it ? countOf(it, l.size, l.colorId) : null;
           return `<div class="line"><div class="what"><b>${esc(l.name)}</b>
-            <div class="opts">${esc([l.pl || l.fixed ? "Made to measure" : "", l.size, l.colorName].filter(Boolean).join(" · ") || (l.itemId ? "" : "Service"))}${l.disc && l.disc.value ? ` · <span class="pill plain">${esc(discLabel(l.disc))}</span>` : ""}${left != null && l.qty > left ? ` · <span class="pill bad">only ${Math.max(0, left)} in stock</span>` : ""}</div></div>
+            <div class="opts">${esc([l.pl || l.fixed ? "Made to measure" : "", l.size, l.colorName].filter(Boolean).join(" · ") || (l.itemId || l.gift ? "" : "Service"))}${l.disc && l.disc.value ? ` · <span class="pill plain">${esc(discLabel(l.disc))}</span>` : ""}${left != null && l.qty > left ? ` · <span class="pill bad">only ${Math.max(0, left)} in stock</span>` : ""}</div></div>
             <div class="amt">${off ? `<s>${m(gross)}</s>` : ""}${m(gross - off)}</div>
-            <div class="ctl"><span class="qty"><button data-act="line-dec" data-i="${i}" aria-label="One fewer">−</button><span>${l.qty}</span><button data-act="line-inc" data-i="${i}" aria-label="One more">+</button></span>
-              <button class="btn small ghost" data-act="line-disc" data-i="${i}">Discount</button>
+            <div class="ctl">${l.gift ? `<span class="small muted">${l.gift.buyer ? "From " + esc(l.gift.buyer) + " · " : ""}No discounts</span>` : `<span class="qty"><button data-act="line-dec" data-i="${i}" aria-label="One fewer">−</button><span>${l.qty}</span><button data-act="line-inc" data-i="${i}" aria-label="One more">+</button></span>`}
+              ${l.gift ? "" : `<button class="btn small ghost" data-act="line-disc" data-i="${i}">Discount</button>`}
               <button class="btn small ghost danger" data-act="line-del" data-i="${i}" style="margin-left:auto">Remove</button></div></div>`;
         }).join("") : `<div class="empty" style="margin:16px 18px">Tap an item tag to add it to the sale.</div>`}
       </div>
@@ -1340,12 +1358,15 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
           ${d.fresh ? `<div><span class="label">${rec.kind === "return" ? "Return recorded" : "Sale complete"}</span><h2>${rec.kind === "return" ? `Return R-${rec.no}` : `Receipt #${rec.no}`}</h2>${rec.change ? `<p class="due" style="margin:8px 0 0"><span>Change due</span><span class="money">${m(rec.change)}</span></p>` : ""}</div>`
             : `<div><span class="label">${dateLong(rec.date)}</span><h2>${rec.kind === "return" ? `Return R-${rec.no}` : `Receipt #${rec.no}`}</h2>${rec.voided ? '<span class="pill bad">Voided</span>' : ""}</div>`}
           <button class="btn" data-act="rc-print">Print receipt</button>
+          ${rec.kind !== "return" && rec.lines.some((l) => l.gift) ? `<button class="btn" data-act="rc-gift-print">Print gift certificate${rec.lines.filter((l) => l.gift).length > 1 ? "s" : ""}</button>${rec.lines.some((l) => l.gift && l.gift.queued) ? `<span class="small muted">Waiting to reach the website; it can be used once it has.</span>` : ""}` : ""}
           <div style="display:grid;gap:6px"><label class="f"><span>Email receipt to</span><input type="email" id="rc-to" value="${esc(d.to ?? (cust && cust.email) ?? "")}" data-in="dlg" data-k="to" placeholder="customer@example.com"></label>
             <button class="btn" data-act="rc-email">Email receipt</button>${rec.emailedTo ? `<span class="small muted">Last emailed to ${esc(rec.emailedTo)}</span>` : ""}</div>
           ${!d.fresh && rec.kind !== "return" && !rec.voided ? `<div class="row"><button class="btn" data-act="rc-return">Return or exchange items</button>${canVoid ? `<button class="btn ghost danger" data-act="rc-void">Void sale</button>` : ""}</div>` : ""}
           <div class="foot">${d.fresh ? `<button class="btn primary" data-act="close">Start next sale</button>` : `<button class="btn" data-act="close">Close</button>`}</div>
         </div></div>`, true);
     }
+    if (d.type === "giftsell") return wrap(giftSellHtml(d));
+    if (d.type === "giftfind") return wrap(giftFindHtml(d), true);
     if (d.type === "equip") {
       return wrap(`<h2>Equipment check</h2><p style="margin:0">${equipProblems().length ? "Something isn't connected. Fix it, then check again." : "Everything is connected."}</p><div style="display:grid;gap:12px">${equipHtml()}</div>
         <div class="foot"><button class="btn primary" data-act="close">OK</button></div>`, true);
@@ -1359,7 +1380,8 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
       const sale = S.sales.find((x) => x.id === UI.retSale);
       const paidBy = [...new Set(sale.payments.filter((p) => p.amount > 0).map((p) => p.method))];
       return wrap(`<h2>Refund ${m(d.amount)}</h2><p class="muted" style="margin:0">Receipt #${sale.no} was paid by ${esc(paidBy.join(" and ") || "—")}.</p>
-        <div class="choice">${["Card", "Cash", "Check", "Other"].map((x) => `<button data-act="rf-method" data-m="${x}" aria-pressed="${d.method === x}">${x === "Card" ? "Back to card" : x}</button>`).join("")}</div>
+        <div class="choice">${["Card", "Cash", "Check", ...(saleGiftCode(sale) ? [GIFT] : []), "Other"].map((x) => `<button data-act="rf-method" data-m="${x}" aria-pressed="${d.method === x}">${x === "Card" ? "Back to card" : x === GIFT ? "Back on gift cert." : x}</button>`).join("")}</div>
+        ${d.method === GIFT ? `<div class="terminal"><span class="label">Back on the gift certificate</span><span class="money">${m(d.amount)}</span><span>Goes back on certificate ${esc(G.pretty(saleGiftCode(sale)))}.</span></div>` : ""}
         ${d.method === "Card" && refundByReader(sale, d) ? `<div class="terminal"><span class="label">Back to the card${card.state.test ? ` <span class="pill plain">Test mode</span>` : ""}</span><span class="money">${m(d.amount)}</span>
             <span>Goes back to ${esc(readerRefundable(sale).map((x) => window.CardPay.describe(x.p.reader) || "the card").join(" and "))}. The customer doesn't need the card.</span>
             <span class="small muted">Rather do it on the reader? <button class="btn small ghost" data-act="rf-manual">Record a refund done on the reader</button></span></div>`
@@ -1413,7 +1435,7 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
     }
     const st = L.paymentState(total, d.payments);
     const amt = L.toCents(d.amount);
-    const lineBtn = (x) => `<button data-act="pay-method" data-m="${x}" aria-pressed="${d.method === x}">${x}</button>`;
+    const lineBtn = (x) => `<button data-act="pay-method" data-m="${x}" aria-pressed="${d.method === x}">${x === GIFT ? "Gift cert." : x}</button>`;
     let entry = "";
     if (st.due > 0) {
       if (d.method === "Card" && d.reader) entry = readerWaitHtml(d);
@@ -1433,16 +1455,17 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
           <div class="row"><input type="text" id="pay-amt" inputmode="decimal" style="max-width:160px;font-size:20px" class="money" value="${esc(d.amount)}" data-in="dlg" data-k="amount" placeholder="0.00" autofocus>
           ${amt > st.due ? `<span class="pill good">Change ${m(amt - st.due)}</span>` : ""}</div>
           <div class="row"><button class="btn gold" data-act="pay-add" ${amt > 0 ? "" : "disabled"}>Take cash</button></div></div>`;
-      } else entry = `<div class="terminal"><span class="label">${d.method === "Check" ? "Check" : "Other payment"}</span>
+      } else if (d.method === GIFT) entry = giftPayHtml(d, st);
+      else entry = `<div class="terminal"><span class="label">${d.method === "Check" ? "Check" : "Other payment"}</span>
           <div class="row"><input type="text" id="pay-amt" inputmode="decimal" style="max-width:160px;font-size:20px" class="money" value="${esc(d.amount)}" data-in="dlg" data-k="amount">
-          <input type="text" id="pay-ref" style="max-width:240px" value="${esc(d.ref)}" data-in="dlg" data-k="ref" placeholder="${d.method === "Check" ? "Check number" : "What was it? e.g. gift certificate"}"></div>
+          <input type="text" id="pay-ref" style="max-width:240px" value="${esc(d.ref)}" data-in="dlg" data-k="ref" placeholder="${d.method === "Check" ? "Check number" : "What was it?"}"></div>
           <div class="row"><button class="btn gold" data-act="pay-add" ${amt > 0 ? "" : "disabled"}>Record payment</button></div></div>`;
     }
     return `<div class="due"><span>${st.due > 0 ? (d.payments.length ? "Still to pay" : "Amount due") : "Paid in full"}</span><span class="money">${m(st.due)}</span></div>
       ${d.payments.length || credit ? `<div class="pays">${credit ? `<div class="pay"><span>Exchange credit · #${UI.credit.saleNo}</span><span>${m(credit)}</span></div>` : ""}${d.payments.map((p, i) => `<div class="pay"><span>${esc(p.method)}${p.ref ? ` (${esc(p.ref)})` : ""} ${p.reader ? `<button class="btn small ghost" data-act="pay-void-reader" data-i="${i}" ${d.reader ? "disabled" : ""}>Void card charge</button>` : `<button class="btn small ghost" data-act="pay-remove" data-i="${i}" ${d.reader ? "disabled" : ""}>Undo</button>`}</span><span>${m(p.amount)}</span></div>`).join("")}
         ${d.change ? `<div class="pay"><b>Change due</b><b>${m(d.change)}</b></div>` : ""}</div>` : ""}
       ${readerNoteHtml(d)}
-      ${st.due > 0 ? `<div class="choice">${["Card", "Cash", "Check", "Other"].map((x) => lineBtn(x).replace("<button ", `<button ${d.reader ? "disabled " : ""}`)).join("")}</div>${entry}` : ""}
+      ${st.due > 0 ? `<div class="choice">${["Card", "Cash", "Check", GIFT, "Other"].map((x) => lineBtn(x).replace("<button ", `<button ${d.reader ? "disabled " : ""}`)).join("")}</div>${entry}` : ""}
       <div class="foot"><button class="btn" data-act="close" ${d.reader ? "disabled" : ""}>Back to sale</button><button class="btn primary" data-act="pay-finish" ${st.due > 0 || d.reader ? "disabled" : ""}>Finish sale</button></div>`;
   }
 
@@ -1521,7 +1544,7 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
         const pick = UI.retPick[i] || 0;
         return `<tr><td><b>${esc(l.name)}</b><div class="small muted">${esc([l.size, l.colorName].filter(Boolean).join(" · "))}</div></td>
           <td class="r num">${l.qty}${l.returned ? `<div class="small muted">${l.returned} back</div>` : ""}</td><td class="r num">${m(l.paid)}</td>
-          <td>${can ? `<span class="qty"><button data-act="ret-qty" data-i="${i}" data-d="-1" aria-label="One fewer">−</button><span>${pick}</span><button data-act="ret-qty" data-i="${i}" data-d="1" aria-label="One more">+</button></span>` : `<span class="pill plain">All returned</span>`}</td>
+          <td>${l.gift ? `<span class="small muted">To cancel an unused gift certificate, void the sale.</span>` : can ? `<span class="qty"><button data-act="ret-qty" data-i="${i}" data-d="-1" aria-label="One fewer">−</button><span>${pick}</span><button data-act="ret-qty" data-i="${i}" data-d="1" aria-label="One more">+</button></span>` : `<span class="pill plain">All returned</span>`}</td>
           <td>${l.itemId && can ? `<label class="row small"><input type="checkbox" data-in="ret-restock" data-i="${i}" ${UI.retRestock[i] !== false ? "checked" : ""}> Back on shelf</label>` : ""}</td></tr>`;
       }).join("");
       const amount = sale.lines.reduce((a, l, i) => a + L.refundFor(l, UI.retPick[i] || 0), 0);
@@ -1760,6 +1783,128 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
     render();
   }
 
+  // ---------- gift certificates (balances kept on the website, so the tablet can take them too) ----------
+  const GIFT = "Gift certificate";
+  // Why gift certificates can't be used right now, or "" when they can.
+  function giftsBlocked() {
+    if (PREVIEW) return "Gift certificates work in the installed app, connected to the website.";
+    if (!gifts || !S.settings.syncKey) return "Connect this register to the website first (the Customer list button at the top).";
+    if (gifts.state.missing) return "The website doesn't have gift certificates yet. It needs its update first.";
+    return "";
+  }
+  const saleGiftCode = (sale) => { const p = sale.payments.find((x) => x.gift); return p ? p.gift.code : ""; };
+  function giftPayHtml(d, st) {
+    const blocked = giftsBlocked();
+    if (blocked) return `<div class="terminal"><span class="label">Gift certificate</span><span>${esc(blocked)}</span></div>`;
+    const info = d.giftInfo;
+    const c = info && info.cert;
+    let found = "";
+    if (d.giftBusy) found = `<span class="small muted">Checking…</span>`;
+    else if (info && info.error && !c) found = `<div class="readernote bad" role="status">${esc(info.error)}</div>`;
+    else if (c) {
+      const use = Math.min(st.due, c.balance);
+      found = `<div style="display:grid;gap:4px"><span>No. <b>${esc(G.pretty(c.code))}</b>${c.buyer && c.buyer.name ? ` · from ${esc(c.buyer.name)}` : ""}</span>
+          <span class="money" style="font-size:22px">${m(c.balance)} left</span>${c.voided ? `<span class="pill bad">Voided</span>` : ""}</div>
+        ${info.error ? `<div class="readernote bad" role="status">${esc(info.error)}</div>` : ""}
+        ${c.balance > 0 && !c.voided ? `<div class="row"><input type="text" id="pay-amt" inputmode="decimal" style="max-width:160px;font-size:20px" class="money" value="${esc(d.amount)}" data-in="dlg" data-k="amount">
+          <button class="btn gold" data-act="gift-use">Use ${m(Math.min(L.toCents(d.amount) || use, use))}</button></div>
+          <span class="small muted">${c.balance > st.due ? `${m(c.balance - st.due)} stays on the certificate.` : "This uses everything on the certificate."}</span>` : ""}`;
+    }
+    return `<div class="terminal"><span class="label">Gift certificate</span>
+        <div class="row"><input type="text" id="gift-code" style="max-width:240px" value="${esc(d.giftCode || "")}" data-in="dlg" data-k="giftCode" placeholder="Scan it or type the number" autocomplete="off" autofocus>
+          <button class="btn" data-act="gift-look" ${d.giftBusy ? "disabled" : ""}>Look up</button></div>${found}</div>`;
+  }
+  // Put gift certificate payments back on their certificates (a payment removed, the window closed, a sale voided).
+  async function giftPutBack(list, quiet) {
+    if (!gifts) return;
+    let total = 0;
+    for (const p of list) { try { const r = await gifts.undo(p.gift.code, p.gift.id); if (r.ok) total += p.amount; } catch {} }
+    if (total && !quiet) toast(`${m(total)} went back on the gift certificate.`);
+  }
+  // After a sale with gift certificates: tell the website about each one, then print their slips.
+  async function issueGifts(sale) {
+    const buyer = sale.customer ? sale.customer.name || "" : "";
+    for (const [i, l] of sale.lines.entries()) {
+      if (!l.gift) continue;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const r = await gifts.issue({ code: l.gift.code, amount: l.paid, buyer: { name: l.gift.buyer || buyer }, ref: `pos-${sale.id}-${i}` });
+          if (r.ok) { l.gift.queued = !!r.queued; break; }
+          if (r.taken) { l.gift.code = G.newCode(); l.name = `Gift certificate ${G.pretty(l.gift.code)}`; continue; }
+          l.gift.error = r.error; break;
+        } catch (e) { l.gift.queued = true; break; }
+      }
+    }
+    await persist();
+    if (UI.dialog && UI.dialog.type === "receipt" && UI.dialog.id === sale.id) renderDialog();
+    if (sale.lines.some((l) => l.gift && l.gift.queued)) toast("The website couldn't be reached. The gift certificate is saved here and will be sent when it's back; it can be used after that.", true);
+    if (S.settings.receiptPrinter && !PREVIEW) printGiftSlips(sale.lines.filter((l) => l.gift).map((l) => ({ code: l.gift.code, amount: l.paid, buyer: l.gift.buyer || buyer, issuedAt: sale.date })));
+  }
+  function giftSlipDoc(c) {
+    const w = S.settings.paper === "letter" ? "360px" : "72mm";
+    const code = G ? G.eanFor(c.code) || c.code : c.code;
+    const b = `<div class="rc-c rc-logo"><img src="${S.settings.paper === "letter" ? BRAND_LOGO : RECEIPT_LOGO}" alt=""></div>
+      <div class="rc-c rc-b rc-big">GIFT CERTIFICATE</div><div class="rc-hr"></div>
+      <div class="rc-c" style="font-size:30px;font-weight:700;margin:6px 0">${m(c.amount)}</div>
+      ${c.buyer ? `<div class="rc-c">From ${esc(c.buyer)}</div>` : ""}
+      <div class="rc-c">No. ${esc(G ? G.pretty(c.code) : c.code)}</div>
+      <div class="rc-c" style="margin:8px 0">${barcodeSvg(code, { h: 50 })}</div>
+      <div class="rc-hr"></div>
+      <div class="rc-c small">Bring this slip to pay at ${esc(S.settings.shopName)}. It can be used a little at a time; what's left stays on it and prints on each receipt.</div>
+      <div class="rc-c small">${esc(S.settings.address)} · ${esc(S.settings.phone)}</div>
+      <div class="rc-c small">Issued ${esc(new Date(c.issuedAt || Date.now()).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" }))}</div>`;
+    return `<!doctype html><html><head><meta charset="utf-8"><title>Gift certificate</title><style>@page{margin:3mm}body{margin:0;background:#fff}.wrap{width:${w};margin:0 auto}${receiptCss}</style></head><body><div class="wrap">${b}</div></body></html>`;
+  }
+  async function printGiftSlips(list) {
+    if (PREVIEW) return toast("In the installed app, this prints the gift certificate slip.");
+    for (const c of list) {
+      const r = await pos.printReceipt(giftSlipDoc(c), S.settings.paper, S.settings.receiptPrinter || "").catch(() => null);
+      if (r && !r.ok && r.error) return toast(r.error, true);
+    }
+  }
+  function giftCertHtml(c) {
+    const kind = { redeem: "Used", undo: "Put back", refund: "Refund added" };
+    const by = { pos: "shop computer", tablet: "tablet" };
+    return `<div style="display:grid;gap:4px"><span class="label">Gift certificate ${esc(G.pretty(c.code))}</span>
+        <span class="money" style="font-size:26px">${m(c.balance)} left</span>
+        <span class="small muted">${m(c.amount)} ${c.existing ? "entered from an earlier certificate" : "sold"} ${esc(dateLong(c.issuedAt))}${c.buyer && c.buyer.name ? ` · from ${esc(c.buyer.name)}` : ""}</span>
+        ${c.voided ? `<span class="pill bad">Voided ${esc(dateLong(c.voided))}</span>` : ""}</div>
+      ${c.history && c.history.length ? `<table class="tbl small"><thead><tr><th>When</th><th>What</th><th>Where</th><th class="r">Amount</th></tr></thead><tbody>${c.history.map((e) => `<tr><td>${esc(dateLong(e.at))}</td><td>${kind[e.kind] || esc(e.kind)}${e.ref ? ` · ${esc(e.ref)}` : ""}</td><td>${by[e.by] || esc(e.by || "")}</td><td class="r num">${e.amount > 0 ? "−" : "+"}${m(Math.abs(e.amount))}</td></tr>`).join("")}</tbody></table>` : `<span class="small muted">Not used yet.</span>`}
+      <div class="row"><button class="btn" data-act="giftfind-print">Print its slip</button></div>`;
+  }
+  function giftFindHtml(d) {
+    const blocked = giftsBlocked();
+    const tabs = `<div class="chips">${[["look", "Look one up"], ["all", "All certificates"], ["add", "Enter an earlier one"]].map(([k, t]) => `<button class="chip" data-act="giftfind-tab" data-v="${k}" aria-pressed="${d.tab === k}">${t}</button>`).join("")}</div>`;
+    let body = "";
+    if (blocked) body = `<p style="margin:0">${esc(blocked)}</p>`;
+    else if (d.tab === "all") {
+      body = d.busy ? `<p class="muted">Loading…</p>` : d.error ? `<div class="readernote bad">${esc(d.error)}</div>` : !d.list || !d.list.length ? `<p class="muted">No gift certificates yet.</p>`
+        : `<table class="tbl small"><thead><tr><th>Number</th><th>From</th><th>Sold</th><th class="r">Amount</th><th class="r">Left</th></tr></thead><tbody>${d.list.map((c) => `<tr data-act="giftfind-open" data-code="${esc(c.code)}" style="cursor:pointer"><td><b>${esc(G.pretty(c.code))}</b>${c.voided ? ' <span class="pill bad">Voided</span>' : ""}</td><td>${esc((c.buyer && c.buyer.name) || "")}</td><td>${esc(new Date(c.issuedAt).toLocaleDateString())}</td><td class="r num">${m(c.amount)}</td><td class="r num"><b>${m(c.balance)}</b></td></tr>`).join("")}</tbody></table>
+          <p class="small muted" style="margin:0">Still owed on certificates: <b>${m(d.list.filter((c) => !c.voided).reduce((a, c) => a + c.balance, 0))}</b></p>`;
+    } else if (d.tab === "add") {
+      body = `<p class="small muted" style="margin:0">For a paper certificate sold before the register kept them. Use the number written on it (or write one on it first, like GC-1001).</p>
+        <div class="row"><label class="f"><span>Number on the certificate</span><input type="text" id="ga-code" value="${esc(d.addCode || "")}" data-in="dlg" data-k="addCode" placeholder="GC-1001"></label>
+          <label class="f"><span>Amount left on it</span><input type="text" id="ga-amt" inputmode="decimal" class="money" style="max-width:140px" value="${esc(d.addAmount || "")}" data-in="dlg" data-k="addAmount" placeholder="0.00"></label></div>
+        <label class="f"><span>Who bought it (optional)</span><input type="text" id="ga-buyer" value="${esc(d.addBuyer || "")}" data-in="dlg" data-k="addBuyer"></label>
+        ${d.error ? `<div class="readernote bad">${esc(d.error)}</div>` : ""}
+        <div class="row"><button class="btn primary" data-act="giftfind-add" ${d.busy ? "disabled" : ""}>Save the certificate</button></div>`;
+    } else {
+      body = `<div class="row"><input type="text" id="gf-code" style="max-width:260px" value="${esc(d.code || "")}" data-in="dlg" data-k="code" placeholder="Scan it or type the number" autocomplete="off" autofocus>
+          <button class="btn" data-act="giftfind-look" ${d.busy ? "disabled" : ""}>Look up</button></div>
+        ${d.busy ? `<p class="muted">Checking…</p>` : d.error ? `<div class="readernote bad">${esc(d.error)}</div>` : d.cert ? giftCertHtml(d.cert) : ""}`;
+    }
+    return `<h2>Gift certificates</h2>${tabs}${body}<div class="foot"><button class="btn primary" data-act="close">Done</button></div>`;
+  }
+  function giftSellHtml(d) {
+    const blocked = giftsBlocked();
+    return `<h2>Sell a gift certificate</h2>
+      ${blocked ? `<p style="margin:0">${esc(blocked)}</p>` : `<div class="chips">${[2500, 5000, 10000, 25000, 50000, 100000].map((v) => `<button class="chip" data-act="giftsell-quick" data-v="${v}" aria-pressed="${L.toCents(d.amount) === v}">${m(v)}</button>`).join("")}</div>
+      <div class="row"><label class="f"><span>Amount</span><input type="text" id="gs-amt" inputmode="decimal" class="money" style="max-width:160px;font-size:20px" value="${esc(d.amount)}" data-in="dlg" data-k="amount" placeholder="0.00" autofocus></label>
+        <label class="f" style="flex:1"><span>From (optional, prints on it)</span><input type="text" id="gs-buyer" value="${esc(d.buyer)}" data-in="dlg" data-k="buyer" placeholder="Who is giving it"></label></div>
+      <span class="small muted">It gets its own number when the sale is finished, and its slip prints with a barcode. Sell several by adding one at a time.</span>`}
+      <div class="foot"><button class="btn" data-act="close">Cancel</button>${blocked ? "" : `<button class="btn primary" data-act="giftsell-add">Add to sale</button>`}</div>`;
+  }
+
   // ---------- Equipment: printer, drawer, scanner, card reader, website at a glance ----------
   // Each row: [key, name, state ("good" | "warn" | "bad" | "off"), what it says, button]
   function equipRows() {
@@ -1854,7 +1999,9 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
     for (const r of rets) if (r.type === "refund") refundsBy[r.method] = (refundsBy[r.method] || 0) + r.amount;
     for (const s of live) for (const p of s.payments) if (p.amount < 0) { const k = /Cash/.test(p.method) ? "Cash" : /Card/.test(p.method) ? "Card" : p.method; refundsBy[k] = (refundsBy[k] || 0) - p.amount; }
     const drawers = S.drawers.filter((x) => x.day === day);
+    const giftLines = live.flatMap((s) => s.lines.filter((l) => l.gift));
     return {
+      giftSold: giftLines.reduce((a, l) => a + l.paid, 0), giftCount: giftLines.length,
       day, sales, rets, live, voided: sales.length - live.length, total: live.reduce((a, s) => a + s.total, 0),
       byMethod, refundsBy, refunds: Object.values(refundsBy).reduce((a, b) => a + b, 0),
       opening: drawers.filter((x) => x.kind === "open").slice(-1)[0] || null, closing: drawers.filter((x) => x.kind === "close").slice(-1)[0] || null,
@@ -1879,6 +2026,7 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
     for (const [k, v] of Object.entries(t.refundsBy)) sum.push([`Refunded to ${k}`, dollars(v)]);
     sum.push(["Card, after refunds (should match the card reader)", dollars((t.byMethod.Card || 0) - (t.refundsBy.Card || 0))]);
     sum.push(["Cash, after change and refunds", dollars(cashNet(day))]);
+    if (t.giftCount) sum.push([`Gift certificates sold (${t.giftCount}), included in sales`, dollars(t.giftSold)]);
     sum.push(["Voided sales", t.voided], ["Returns", t.rets.length]);
     if (t.opening) sum.push(["Drawer opening count", dollars(t.opening.counted)]);
     if (t.closing) { sum.push(["Drawer closing count", dollars(t.closing.counted)]); if (t.closing.expected != null) sum.push(["Drawer over (+) / short (-)", dollars(t.closing.counted - t.closing.expected)]); }
@@ -1909,6 +2057,7 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
     let b = `<div class="rc-c rc-logo"><img src="${S.settings.paper === "letter" ? BRAND_LOGO : RECEIPT_LOGO}" alt=""></div><div class="rc-c rc-b rc-big">END OF DAY</div><div class="rc-c">${esc(dayLabel(day))}</div><div class="rc-hr"></div>`;
     b += row("Sales", t.live.length) + row("Sales total", m(t.total), "rc-b");
     for (const [k, v] of Object.entries(t.byMethod)) b += row(esc(k), m(v));
+    if (t.giftCount) b += row(`Gift certificates sold (${t.giftCount})`, m(t.giftSold));
     if (t.refunds) { b += `<div class="rc-hr"></div>`; for (const [k, v] of Object.entries(t.refundsBy)) b += row("Refunded · " + esc(k), m(v)); }
     b += `<div class="rc-hr"></div>` + row("Card (match the reader)", m((t.byMethod.Card || 0) - (t.refundsBy.Card || 0)), "rc-b") + row("Cash after change &amp; refunds", m(cashNet(day)), "rc-b");
     if (t.voided) b += row("Voided sales", t.voided);
@@ -2518,6 +2667,8 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
     scrim: (el, ev) => { if (ev.target === el && UI.dialog && UI.dialog.type !== "pay") A.close(); },
     close: () => {
       if (UI.dialog && UI.dialog.reader) return toast("The card reader is waiting. Click Cancel first.", true);
+      if (UI.dialog && UI.dialog.giftBusy) return;
+      if (UI.dialog && UI.dialog.type === "pay" && UI.dialog.payments.some((p) => p.gift)) { giftPutBack(UI.dialog.payments.filter((p) => p.gift)); UI.dialog.payments = UI.dialog.payments.filter((p) => !p.gift); }
       if (UI.dialog && (UI.dialog.back || UI.dialog.refunding)) { if (UI.dialog.refunding) return; UI.dialog = UI.dialog.back; return renderDialog(); }
       const d = UI.dialog; UI.dialog = null;
       if (d && d.type === "receipt" && d.fresh) render(); else renderDialog();
@@ -2596,7 +2747,7 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
       UI.cart.push({ key: uid(), itemId: null, name: String(d.name).trim(), size: "", colorId: "", colorName: "", price, qty: Math.max(1, parseInt(d.qty, 10) || 1), taxable: !!d.taxable, disc: null });
       UI.dialog = null; renderDialog(); refreshTape();
     },
-    "line-inc": (el) => { UI.cart[Number(el.dataset.i)].qty++; refreshTape(); },
+    "line-inc": (el) => { const l = UI.cart[Number(el.dataset.i)]; if (l.gift) return; l.qty++; refreshTape(); },
     "line-dec": (el) => { const l = UI.cart[Number(el.dataset.i)]; if (l.qty > 1) l.qty--; else UI.cart.splice(Number(el.dataset.i), 1); refreshTape(); },
     "line-del": (el) => { UI.cart.splice(Number(el.dataset.i), 1); refreshTape(); },
     "line-disc": (el) => { const l = UI.cart[Number(el.dataset.i)]; UI.dialog = { type: "disc", target: Number(el.dataset.i), dtype: (l.disc && l.disc.type) || "%", value: l.disc ? (l.disc.type === "$" ? (l.disc.value / 100).toFixed(2) : String(l.disc.value)) : "" }; renderDialog(); },
@@ -2747,6 +2898,7 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
     "pay-add": () => {
       const d = UI.dialog;
       if (d.reader) return;
+      if (d.method === GIFT) return d.giftInfo && d.giftInfo.cert && !d.giftInfo.error && d.giftInfo.code === G.normCode(d.giftCode) ? A["gift-use"]() : A["gift-look"]();
       if (d.method === "Card" && readerOn(d) && payTotal() > 0) return A["reader-send"]();
       const total = cartTotals().total - (UI.credit ? UI.credit.amount : 0);
       const st = L.paymentState(total, d.payments);
@@ -2765,6 +2917,7 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
     },
     "pay-remove": (el) => {
       const d = UI.dialog; const p = d.payments.splice(Number(el.dataset.i), 1)[0];
+      if (p && p.gift) giftPutBack([p]);
       if (p && p.tendered) d.change = Math.max(0, (d.change || 0) - (p.tendered - p.amount));
       const total = cartTotals().total - (UI.credit ? UI.credit.amount : 0);
       d.amount = (L.paymentState(total, d.payments).due / 100).toFixed(2);
@@ -2781,6 +2934,14 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
       const readerSum = viaReader.reduce((a, x) => a + x.left, 0);
       UI.dialog = { type: "confirm", title: `Void receipt #${rec.no}?`, text: `Every item goes back into stock and the sale stops counting toward today's totals.${readerSum ? ` The ${m(readerSum)} paid on the card reader goes back to the customer's card.` : ""}${cardSum ? ` <b>Also void or refund the ${m(cardSum)} card charge on the terminal.</b>` : ""}`, yes: "Void sale",
         run: async () => {
+          // A gift certificate sold on this sale is cancelled first: refused if it was already used.
+          const soldGifts = rec.lines.filter((l) => l.gift);
+          const paidGifts = rec.payments.filter((p) => p.gift);
+          if ((soldGifts.length || paidGifts.length) && !gifts) return toast("Connect this register to the website to void a sale with a gift certificate.", true);
+          for (const l of soldGifts) {
+            try { const r = await gifts.voidCert(l.gift.code, `Void #${rec.no}`); if (!r.ok) return toast(`${r.error} The sale wasn't voided.`, true); l.gift.voided = true; }
+            catch (e) { return toast(`${e.message} The sale wasn't voided.`, true); }
+          }
           // Give the card money back first, so a sale is only voided here once the card side is done.
           for (const { p, left } of viaReader) {
             if (!card) return toast("The card reader isn't connected on this computer. Void the card charge on the reader first.", true);
@@ -2791,6 +2952,7 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
             }
           }
           for (const l of rec.lines) if (l.itemId) { const it = itemById(l.itemId); if (it) { const k = L.stockKey(l.size, l.colorId); it.stock[k] = (Number(it.stock[k]) || 0) + l.qty; logStock(it.id, k, l.qty, `Void #${rec.no}`); } }
+          if (paidGifts.length) await giftPutBack(paidGifts, true);
           rec.voided = true; rec.voidedAt = new Date().toISOString();
           if (sync && rec.customer) sync.void(custOf(rec.customer), rec.no);
           await persist(); render(); toast(`Receipt #${rec.no} voided.${readerSum ? ` ${m(readerSum)} went back to the card.` : ""}`);
@@ -2804,13 +2966,14 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
     "ret-open": (el) => { UI.retSale = el.dataset.id; UI.retPick = {}; UI.retRestock = {}; render(); },
     "ret-qty": (el) => {
       const sale = S.sales.find((x) => x.id === UI.retSale); const i = Number(el.dataset.i); const l = sale.lines[i];
+      if (l.gift) return;
       UI.retPick[i] = Math.max(0, Math.min(l.qty - (l.returned || 0), (UI.retPick[i] || 0) + Number(el.dataset.d)));
       render();
     },
     "ret-refund": () => {
       const { sale, amount } = pickedReturn();
       const main = sale.payments.filter((p) => p.amount > 0).sort((a, b) => b.amount - a.amount)[0];
-      UI.dialog = { type: "refund", amount, method: main && ["Card", "Cash", "Check"].includes(main.method) ? main.method : "Cash", note: "" };
+      UI.dialog = { type: "refund", amount, method: main && ["Card", "Cash", "Check", GIFT].includes(main.method) ? main.method : "Cash", note: "" };
       renderDialog();
     },
     "rf-method": (el) => { if (UI.dialog.refunding) return; UI.dialog.method = el.dataset.m; UI.dialog.rfNote = ""; renderDialog(); },
@@ -2832,6 +2995,14 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
         d.refunding = false;
         if (need > 0) { d.rfNote = `Only ${m(d.amount - need)} could go back to the card. Run the other ${m(need)} on the terminal, then record it.`; d.manual = true; await persist(); return renderDialog(); }
         cardRef = done.filter(Boolean).join(", ");
+      }
+      if (d.method === GIFT) {
+        const code = saleGiftCode(sale);
+        if (!gifts || !code) return toast("Connect this register to the website first.", true);
+        d.refunding = true; renderDialog();
+        try { const r = await gifts.refund({ code, amount: d.amount, id: G.newId("rf"), ref: `Return on #${sale.no}` }); d.refunding = false; if (!r.ok) { d.rfNote = r.error; return renderDialog(); } }
+        catch (e) { d.refunding = false; d.rfNote = e.message; return renderDialog(); }
+        cardRef = "gift certificate " + G.pretty(code);
       }
       const rec = recordReturn(sale, lines, { type: "refund", method: d.method, note: [String(d.note || "").trim(), cardRef ? "Back to " + cardRef : ""].filter(Boolean).join(" · ") });
       UI.retPick = {}; UI.retRestock = {};
@@ -2895,6 +3066,88 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
     "set-week": (el) => { S.settings.weekStart = Number(el.dataset.v); persist(); render(); },
     "drw-ports": () => findDrawerPorts(),
     "rcp-test": () => testPrint(),
+    // gift certificates
+    "gift-sell": () => { UI.dialog = { type: "giftsell", amount: "", buyer: UI.customer ? UI.customer.name || "" : "" }; renderDialog(); if (gifts && !gifts.state.checked && S.settings.syncKey) gifts.check().then(() => renderDialog()); },
+    "giftsell-quick": (el) => { UI.dialog.amount = (Number(el.dataset.v) / 100).toFixed(2); renderDialog(); },
+    "giftsell-add": () => {
+      const d = UI.dialog; const price = L.toCents(d.amount);
+      if (giftsBlocked()) return toast(giftsBlocked(), true);
+      if (!(price > 0) || price > 1000000) return toast("Enter an amount from $0.01 to $10,000.", true);
+      const code = G.newCode();
+      UI.cart.push({ key: uid(), itemId: null, name: `Gift certificate ${G.pretty(code)}`, size: "", colorId: "", colorName: "", price, qty: 1, taxable: false, disc: null, gift: { code, buyer: String(d.buyer || "").trim().slice(0, 120) } });
+      UI.dialog = null; renderDialog(); refreshTape();
+    },
+    "gift-find": () => { UI.dialog = { type: "giftfind", tab: "look", code: "" }; renderDialog(); },
+    "giftfind-tab": async (el) => {
+      const d = UI.dialog; d.tab = el.dataset.v; d.error = ""; renderDialog();
+      if (d.tab === "all" && !giftsBlocked()) { d.busy = true; renderDialog(); try { d.list = await gifts.list(); } catch (e) { d.error = e.message; } d.busy = false; if (UI.dialog === d) renderDialog(); }
+    },
+    "giftfind-enter": () => (UI.dialog.tab === "add" ? A["giftfind-add"]() : UI.dialog.tab === "look" ? A["giftfind-look"]() : null),
+    "giftfind-open": (el) => { const d = UI.dialog; d.tab = "look"; d.code = el.dataset.code; A["giftfind-look"](); },
+    "giftfind-look": async () => {
+      const d = UI.dialog; if (!d || d.busy) return;
+      if (giftsBlocked()) return renderDialog();
+      const code = G.normCode(d.code);
+      if (!code) { d.error = "Type the number from the certificate."; d.cert = null; return renderDialog(); }
+      d.busy = true; d.error = ""; d.cert = null; renderDialog();
+      try { const r = await gifts.lookup(code); if (r.found) d.cert = r.cert; else d.error = `There's no gift certificate ${code}. Check the number.`; }
+      catch (e) { d.error = e.message; }
+      d.busy = false; if (UI.dialog === d) renderDialog();
+    },
+    "giftfind-print": () => { const c = UI.dialog.cert; if (c) printGiftSlips([{ code: c.code, amount: c.balance, buyer: c.buyer && c.buyer.name, issuedAt: c.issuedAt }]); },
+    "giftfind-add": async () => {
+      const d = UI.dialog; if (d.busy) return;
+      const code = G.normCode(d.addCode); const amount = L.toCents(d.addAmount);
+      if (!code) { d.error = "Use 4 to 20 letters or numbers, like GC-1001."; return renderDialog(); }
+      if (!(amount > 0)) { d.error = "Enter how much is left on it."; return renderDialog(); }
+      d.busy = true; d.error = ""; renderDialog();
+      try {
+        const r = await gifts.issue({ code, amount, buyer: { name: String(d.addBuyer || "").trim() }, ref: "earlier-" + code, existing: true });
+        d.busy = false;
+        if (!r.ok) { d.error = r.error; return renderDialog(); }
+        toast(r.queued ? `Saved ${code}. It reaches the website when the connection is back.` : `Gift certificate ${code} saved with ${m(amount)}.`);
+        Object.assign(d, { tab: "look", code, addCode: "", addAmount: "", addBuyer: "" }); A["giftfind-look"]();
+      } catch (e) { d.busy = false; d.error = e.message; renderDialog(); }
+    },
+    "gift-look": async () => {
+      const d = UI.dialog; if (!d || d.giftBusy) return;
+      if (giftsBlocked()) return renderDialog();
+      const code = G.normCode(d.giftCode);
+      if (!code) { d.giftInfo = { error: "Scan the certificate or type its number." }; return renderDialog(); }
+      d.giftBusy = true; d.giftInfo = null; renderDialog();
+      try {
+        const r = await gifts.lookup(code);
+        if (!r.found) d.giftInfo = { code, error: `There's no gift certificate ${code}. Check the number.` };
+        else {
+          d.giftInfo = { code, cert: r.cert };
+          const st = L.paymentState(payTotal(), d.payments);
+          d.amount = (Math.min(st.due, r.cert.balance) / 100).toFixed(2);
+          if (r.cert.balance <= 0) d.giftInfo.error = "Nothing is left on this certificate.";
+        }
+      } catch (e) { d.giftInfo = { code, error: e.message }; }
+      d.giftBusy = false; if (UI.dialog === d) renderDialog();
+    },
+    "gift-use": async () => {
+      const d = UI.dialog; if (!d || d.giftBusy || !d.giftInfo || !d.giftInfo.cert) return;
+      const c = d.giftInfo.cert; const st = L.paymentState(payTotal(), d.payments);
+      const amt = Math.min(L.toCents(d.amount) || 0, st.due);
+      if (amt <= 0) return toast("Enter an amount.", true);
+      if (amt > c.balance) return toast(`The certificate only has ${m(c.balance)} left.`, true);
+      const id = G.newId("pos");
+      d.giftBusy = true; renderDialog();
+      try {
+        const r = await gifts.redeem({ code: c.code, amount: amt, id, ref: `Receipt #${S.settings.nextReceipt}` });
+        if (r.ok) {
+          d.payments.push({ method: GIFT, amount: amt, ref: G.pretty(c.code), gift: { code: c.code, id, left: r.cert.balance } });
+          d.giftInfo = null; d.giftCode = "";
+          const after = L.paymentState(payTotal(), d.payments);
+          d.amount = (after.due / 100).toFixed(2);
+          if (after.due > 0) { d.method = "Card"; toast(`${m(amt)} taken from the certificate. ${m(after.due)} still to pay.`); }
+        } else d.giftInfo = { code: c.code, cert: r.cert || c, error: r.error };
+      } catch (e) { d.giftInfo = { code: c.code, cert: c, error: e.message }; }
+      d.giftBusy = false; if (UI.dialog === d) renderDialog();
+    },
+    "rc-gift-print": () => { const rec = currentRec(); const buyer = rec.customer ? rec.customer.name || "" : ""; printGiftSlips(rec.lines.filter((l) => l.gift && !l.gift.voided).map((l) => ({ code: l.gift.code, amount: l.paid, buyer: l.gift.buyer || buyer, issuedAt: rec.date }))); },
     "equip-check": () => checkEquipment(),
     "close-day": () => openCloseDay(),
     "close-clockout": async () => {
@@ -2967,6 +3220,7 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
   function handleScan(raw) {
     const code = String(raw || "").trim();
     if (!code) return;
+    if (G && G.isGiftScan(code)) { UI.dialog = { type: "giftfind", code, tab: "look" }; renderDialog(); return A["giftfind-look"](); }
     const rno = L.receiptFromCode(code);
     if (rno != null) {
       const sale = S.sales.find((x) => x.no === rno);
@@ -3001,7 +3255,7 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
     if (total < 0) payments = [{ method: `Refund · ${d.method === "Card" ? "Card" : "Cash"}`, amount: total }];
     else if (L.paymentState(total, payments).due > 0) return;
     if (credit) payments.unshift({ method: "Exchange credit", amount: credit, ref: `#${UI.credit.saleNo}` });
-    const lines = UI.cart.map((l, i) => ({ itemId: l.itemId, name: l.name, size: l.size, colorId: l.colorId, colorName: l.colorName, qty: l.qty, price: l.price, disc: l.disc, taxable: l.taxable, net: t.perLine[i].net, tax: t.perLine[i].tax, paid: t.perLine[i].paid, returned: 0 }));
+    const lines = UI.cart.map((l, i) => ({ itemId: l.itemId, name: l.name, size: l.size, colorId: l.colorId, colorName: l.colorName, qty: l.qty, price: l.price, disc: l.disc, taxable: l.taxable, net: t.perLine[i].net, tax: t.perLine[i].tax, paid: t.perLine[i].paid, returned: 0, ...(l.gift ? { gift: { code: l.gift.code, buyer: l.gift.buyer || "" } } : {}) }));
     const cust = UI.customer ? { id: UI.customer.id, name: UI.customer.name, email: UI.customer.email, phone: UI.customer.phone } : null;
     const sale = { id: uid(), kind: "sale", no: S.settings.nextReceipt++, date: new Date().toISOString(), customer: cust, staffId: UI.clerkId || "", staffName: UI.clerkId && staffById(UI.clerkId) ? staffById(UI.clerkId).name : "", lines, cartDisc: UI.cartDisc, subtotal: t.subtotal, discount: t.discount, tax: t.tax, total: t.total, payments, change: d.change || 0, voided: false };
     for (const l of lines) if (l.itemId) {
@@ -3019,6 +3273,7 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
     if (drawerAuto() && payments.some((p) => p.method === "Refund · Cash")) popDrawer(true);
     UI.dialog = { type: "receipt", kind: "sale", id: sale.id, fresh: true };
     render();
+    if (lines.some((l) => l.gift)) await issueGifts(sale);
   }
 
   // ---------- events ----------
@@ -3049,6 +3304,8 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
     UI.lastScan = { at: Date.now(), code };
     if (UI.dialog && UI.dialog.type === "equip") { renderDialog(); return toast("The barcode scanner works."); }
     if (UI.view === "settings" && !UI.dialog) { refreshEquip(); return toast("The barcode scanner works."); }
+    if (G && G.isGiftScan(code) && UI.dialog && UI.dialog.type === "pay" && !UI.dialog.reader) { const d = UI.dialog; d.method = GIFT; d.giftCode = code; return A["gift-look"](); }
+    if (G && G.isGiftScan(code) && UI.dialog && UI.dialog.type === "giftfind") { UI.dialog.code = code; return A["giftfind-look"](); }
     if (UI.dialog && UI.dialog.type !== "assign") return toast("Finish or close this window first, then scan again.", true);
     handleScan(code);
   }, true);
@@ -3072,7 +3329,7 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
     }
     if (ev.key === "Enter" && UI.dialog && ev.target.tagName === "INPUT" && ev.target.type !== "checkbox") {
       const d = UI.dialog;
-      const go = { custom: "custom-add", disc: "disc-apply", cust: "cust-save", item: "item-save", pay: "pay-add", refund: "rf-done", mgr: "mgr-check", emp: "emp-save", punchfix: "pf-save", shift: "shift-save", custtab: "custtab-save", link: "link-save" }[d.type];
+      const go = { giftsell: "giftsell-add", giftfind: "giftfind-enter", custom: "custom-add", disc: "disc-apply", cust: "cust-save", item: "item-save", pay: "pay-add", refund: "rf-done", mgr: "mgr-check", emp: "emp-save", punchfix: "pf-save", shift: "shift-save", custtab: "custtab-save", link: "link-save" }[d.type];
       if (d.type === "receipt" && ev.target.id === "rc-to") return A["rc-email"]();
       if (go) { ev.preventDefault(); ev.target.dispatchEvent(new Event("input", { bubbles: true })); A[go](); }
     }

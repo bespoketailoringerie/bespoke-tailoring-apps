@@ -22,6 +22,7 @@ backups, updates).
 - `customer-sync.js`: customers and customer spending, via the website's `/api/customer-sync`
 - `tag-sync.js`: alteration tags, via `/api/tag-sync`
 - `card-pay.js`: the card reader (PAX A920 Pro on Merchant360, Electronic Payments), via `/api/card-pay`
+- `gift-cert.js`: gift certificate balances, via `/api/gift-cert`
 
 ## Publishing a new version
 
@@ -157,6 +158,27 @@ the **Customer list** status button at the top of the screen (both apps work the
 - Folder: `dayFolder` setting, default `Documents\Bespoke Register\Daily sales` (`dayfiles:*` in
   `main.js`, file names checked). `S.dayExports[day] = { at, dir, n, auto }`; when the register opens it
   saves any of the last 14 days that weren't saved, or changed since (`n` = activity count).
+
+## Gift certificates
+
+- Paper certificates with a number; the balance lives on the website (`/api/gift-cert`, a ledger per
+  certificate), so the shop computer and the tablet share it. `shared/gift-cert.js` is the client:
+  `normCode` (spaces and dashes ignored; a scanned EAN-13 `28` + 10 digits + check gives the 10 digits),
+  `newCode` (10 random digits), `eanFor`, `pretty`, and `createGiftCerts` with lookup / list / issue /
+  redeem / undo / refund / voidCert. Redeem needs the website; issue, undo, refund and void are queued
+  if it can't be reached (`S.giftSync` on the POS, `giftState` on the tablet) and flushed on every sync.
+- Shop computer: Register > "Gift certificate" sells one (a cart line with `gift: { code, buyer }`, no
+  qty or discounts; `noDisc` keeps cart discounts off it in `totals`). Finishing the sale issues it on
+  the website and prints its slip (logo, amount, number, barcode) when a receipt printer is chosen;
+  the receipt window can print the slips again. "Check a gift certificate" (or scanning one) shows its
+  balance and history, lists all certificates, and enters earlier paper ones (e.g. GC-1001).
+- Paying: payment method "Gift certificate" on both apps (scan or type the number, Look up, Use $x).
+  The payment keeps `gift: { code, id, left }`; receipts print "Left on the certificate". Removing the
+  payment, closing the payment window, or voiding the sale puts it back (undo). Voiding a sale that
+  sold a certificate voids the certificate, and is refused once it has been used. A certificate line
+  can't be returned; a return on a sale paid by certificate can go "Back on gift cert.".
+- End of day: certificates sold are listed (they're inside the sales total); uses show as "Paid by
+  Gift certificate".
 
 ## Testing
 

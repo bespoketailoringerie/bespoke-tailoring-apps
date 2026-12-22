@@ -450,6 +450,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
 <script src="customer-sync.js"></script>
 <script src="tag-sync.js"></script>
 <script src="card-pay.js"></script>
+<script src="gift-cert.js"></script>
 <script src="version.js"></script>
 <script>
 (() => {
@@ -629,7 +630,8 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
   let syncState = { cursor: null, outbox: [] };
   let link = { base: "https://ilovemisspookie.netlify.app", key: "" };   // this tablet's connection to the website
   let tagState = { cursor: null, dirty: [], deletes: [] };   // tags waiting to go to the website
-  const writeLocal = () => { try { localStorage.setItem(LS, JSON.stringify({ settings, sales, customers, tags, syncState, tagState, link })); } catch {} };
+  let giftState = { queue: [] };   // gift certificate changes waiting to reach the website
+  const writeLocal = () => { try { localStorage.setItem(LS, JSON.stringify({ settings, sales, customers, tags, syncState, tagState, giftState, link })); } catch {} };
 
   async function saveSettings() {
     writeLocal();
@@ -674,10 +676,14 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
   // catches up when the connection returns.
   let sync = null;
   let card = null;   // the card reader, through the website (shared/card-pay.js)
+  let gifts = null;  // gift certificate balances, through the website (shared/gift-cert.js)
+  const G = window.GiftCerts || null;
+  const GIFT = "Gift certificate";
   const CARD_PENDING = "bespoke-card-pending";   // a reader sale that was still waiting, in case the app closes
   function startSync() {
     if (!window.CustomerSync || !IN_APP) return;
     if (window.CardPay) { card = window.CardPay.createCardPay({ base: link.base, key: link.key }); if (link.key) card.check().then(checkCardLeftover); }
+    if (G) { gifts = G.createGiftCerts({ base: link.base, key: link.key, adapter: { state: () => giftState, saveState: (st) => { giftState = st; writeLocal(); } } }); if (link.key) gifts.check().then(() => gifts.flush()).catch(() => {}); }
     sync = window.CustomerSync.createSync({
       base: link.base, key: link.key,
       adapter: {
@@ -700,7 +706,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
     document.addEventListener("visibilitychange", () => { if (link.key && document.visibilityState === "visible") syncAll(); });
   }
   // Customers first, then tags (a new customer needs its website id before its tags can go up).
-  const syncAll = () => (tagSync ? tagSync.syncNow() : sync.syncNow());
+  const syncAll = () => { if (gifts && link.key) gifts.flush().catch(() => {}); return tagSync ? tagSync.syncNow() : sync.syncNow(); };
 
   // ---------- alteration tags on the website (installed app) ----------
   // Every tag saved, sent to the register, paid or deleted here goes to the website, so the shop
@@ -802,7 +808,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
 
   async function connect() {
     const local = readLocal();
-    if (local) { settings = { ...settings, ...local.settings }; sales = local.sales || []; customers = local.customers || []; syncState = local.syncState || syncState; tagState = local.tagState || tagState; link = { ...link, ...(local.link || {}) }; tags = local.tags || []; }
+    if (local) { settings = { ...settings, ...local.settings }; sales = local.sales || []; customers = local.customers || []; syncState = local.syncState || syncState; tagState = local.tagState || tagState; giftState = local.giftState || giftState; link = { ...link, ...(local.link || {}) }; tags = local.tags || []; }
     settings.tagPrices = settings.tagPrices || {}; settings.tagOrder = settings.tagOrder || {}; settings.nextTag = settings.nextTag || START_TAG;
     try { db = await window.claude?.use?.("db"); } catch { db = null; }
     if (!db) {
@@ -1241,7 +1247,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
     b += `<div class="rc-hr"></div>` + row("Subtotal", m(rec.subtotal));
     if (rec.discount) b += row(`Discounts${rec.cartDisc && rec.cartDisc.value ? " (incl. " + esc(discLabel(rec.cartDisc)) + ")" : ""}`, m(-rec.discount));
     b += row("TOTAL", m(rec.total), "rc-b rc-big") + `<div class="rc-hr"></div>`;
-    for (const p of rec.payments) b += row(esc(p.method) + (p.ref ? ` (${esc(p.ref)})` : ""), m(p.amount));
+    for (const p of rec.payments) { b += row(esc(p.method) + (p.ref ? ` (${esc(p.ref)})` : ""), m(p.amount)); if (p.gift && p.gift.left != null) b += row("&nbsp;&nbsp;Left on the certificate", m(p.gift.left)); }
     if (rec.change) b += row("Change", m(rec.change));
     b += `<div class="rc-hr"></div><div class="rc-c">${esc(SHOP.footer)}</div>`;
     return `<div class="rc">${b}</div>`;
@@ -1257,7 +1263,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
     out.push(hr, r("Subtotal", m(rec.subtotal)));
     if (rec.discount) out.push(r("Discounts", m(-rec.discount)));
     out.push(r("TOTAL", m(rec.total)), hr);
-    for (const p of rec.payments) out.push(r(p.method + (p.ref ? ` (${p.ref})` : ""), m(p.amount)));
+    for (const p of rec.payments) { out.push(r(p.method + (p.ref ? ` (${p.ref})` : ""), m(p.amount))); if (p.gift && p.gift.left != null) out.push(r("  Left on the certificate", m(p.gift.left))); }
     if (rec.change) out.push(r("Change", m(rec.change)));
     out.push(hr, SHOP.footer);
     return out.join("\n");
@@ -1418,6 +1424,40 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
       <span class="small muted">Rush fees don't apply to pant hems. Today doesn't count as a working day.</span>`;
   }
 
+  // ---------- gift certificates (balances kept on the website, shared with the shop computer) ----------
+  function giftsBlocked() {
+    if (!IN_APP || !gifts) return "Gift certificates work in the installed tablet app, connected to the website.";
+    if (!link.key) return "Connect this tablet to the website first (the Customer list button at the top).";
+    if (gifts.state.missing) return "The website doesn't have gift certificates yet. It needs its update first.";
+    return "";
+  }
+  function giftPayHtml(d, st) {
+    const blocked = giftsBlocked();
+    if (blocked) return `<div class="terminal"><span class="label">Gift certificate</span><span>${esc(blocked)}</span></div>`;
+    const info = d.giftInfo; const c = info && info.cert;
+    let found = "";
+    if (d.giftBusy) found = `<span class="small muted">Checking…</span>`;
+    else if (info && info.error && !c) found = `<div class="readernote bad" role="status">${esc(info.error)}</div>`;
+    else if (c) {
+      const use = Math.min(st.due, c.balance);
+      found = `<div style="display:grid;gap:4px"><span>No. <b>${esc(G.pretty(c.code))}</b>${c.buyer && c.buyer.name ? ` · from ${esc(c.buyer.name)}` : ""}</span>
+          <span class="money" style="font-size:24px">${m(c.balance)} left</span>${c.voided ? `<span class="pill bad">Voided</span>` : ""}</div>
+        ${info.error ? `<div class="readernote bad" role="status">${esc(info.error)}</div>` : ""}
+        ${c.balance > 0 && !c.voided ? `<div class="row"><input type="text" id="pay-amt" inputmode="decimal" style="max-width:170px;font-size:22px" class="money" value="${esc(d.amount)}" data-in="dlg" data-k="amount">
+          <button class="btn gold" data-act="gift-use" style="min-height:56px">Use ${m(Math.min(toCents(d.amount) || use, use))}</button></div>
+          <span class="small muted">${c.balance > st.due ? `${m(c.balance - st.due)} stays on the certificate.` : "This uses everything on the certificate."}</span>` : ""}`;
+    }
+    return `<div class="terminal"><span class="label">Gift certificate</span>
+        <div class="row"><input type="text" id="gift-code" style="max-width:260px;font-size:20px" value="${esc(d.giftCode || "")}" data-in="dlg" data-k="giftCode" placeholder="Number on the certificate" autocomplete="off" inputmode="text">
+          <button class="btn" data-act="gift-look" ${d.giftBusy ? "disabled" : ""} style="min-height:52px">Look up</button></div>${found}</div>`;
+  }
+  async function giftPutBack(list, quiet) {
+    if (!gifts) return;
+    let total = 0;
+    for (const p of list) { try { const r = await gifts.undo(p.gift.code, p.gift.id); if (r.ok) total += p.amount; } catch {} }
+    if (total && !quiet) toast(`${m(total)} went back on the gift certificate.`);
+  }
+
   function payHtml(d) {
     const total = cartTotals().total;
     const st = paymentState(total, d.payments);
@@ -1441,16 +1481,17 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
           <div class="row"><input type="text" id="pay-amt" inputmode="decimal" style="max-width:170px;font-size:22px" class="money" value="${esc(d.amount)}" data-in="dlg" data-k="amount" placeholder="Other amount">
             <span class="pill good" id="chg" ${amt > st.due ? "" : "hidden"}>Change ${m(Math.max(0, amt - st.due))}</span></div>
           <div class="row"><button class="btn gold" data-act="pay-add" id="pay-go" ${amt > 0 ? "" : "disabled"}>Take cash</button></div></div>`;
-      } else entry = `<div class="terminal"><span class="label">${d.method === "Check" ? "Check" : "Other payment"}</span>
+      } else if (d.method === GIFT) entry = giftPayHtml(d, st);
+      else entry = `<div class="terminal"><span class="label">${d.method === "Check" ? "Check" : "Other payment"}</span>
           <div class="row"><input type="text" id="pay-amt" inputmode="decimal" style="max-width:170px;font-size:22px" class="money" value="${esc(d.amount)}" data-in="dlg" data-k="amount">
-            <input type="text" id="pay-ref" style="max-width:260px" value="${esc(d.ref)}" data-in="dlg" data-k="ref" placeholder="${d.method === "Check" ? "Check number" : "What was it? e.g. gift certificate"}" autocomplete="off"></div>
+            <input type="text" id="pay-ref" style="max-width:260px" value="${esc(d.ref)}" data-in="dlg" data-k="ref" placeholder="${d.method === "Check" ? "Check number" : "What was it?"}" autocomplete="off"></div>
           <div class="row"><button class="btn gold" data-act="pay-add" id="pay-go" ${amt > 0 ? "" : "disabled"}>Record payment</button></div></div>`;
     }
     return `<div class="due"><span>${st.due > 0 ? (d.payments.length ? "Still to pay" : "Amount due") : "Paid in full"}</span><span class="money">${m(st.due)}</span></div>
       ${d.payments.length ? `<div class="pays">${d.payments.map((p, i) => `<div class="pay"><span>${esc(p.method)}${p.ref ? ` (${esc(p.ref)})` : ""} ${p.reader ? `<button class="btn small ghost" data-act="pay-void-reader" data-i="${i}" ${d.reader ? "disabled" : ""}>Void card charge</button>` : `<button class="btn small ghost" data-act="pay-remove" data-i="${i}" ${d.reader ? "disabled" : ""}>Undo</button>`}</span><span>${m(p.amount)}</span></div>`).join("")}
         ${d.change ? `<div class="pay"><b>Change due</b><b>${m(d.change)}</b></div>` : ""}</div>` : ""}
       ${readerNoteHtml(d)}
-      ${st.due > 0 ? `<div class="choice">${["Card", "Cash", "Check", "Other"].map((x) => `<button data-act="pay-method" data-m="${x}" aria-pressed="${d.method === x}" ${d.reader ? "disabled" : ""}>${x}</button>`).join("")}</div>${entry}` : ""}
+      ${st.due > 0 ? `<div class="choice">${["Card", "Cash", "Check", GIFT, "Other"].map((x) => `<button data-act="pay-method" data-m="${x}" aria-pressed="${d.method === x}" ${d.reader ? "disabled" : ""}>${x === GIFT ? "Gift cert." : x}</button>`).join("")}</div>${entry}` : ""}
       <div class="foot"><button class="btn" data-act="close" ${d.reader ? "disabled" : ""}>Back to sale</button><button class="btn primary" data-act="pay-finish" ${st.due > 0 || d.reader ? "disabled" : ""}>Finish sale</button></div>`;
   }
 
@@ -1524,6 +1565,8 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
     scrim: (el, ev) => { if (ev.target === el && UI.dialog && !["pay", "tag", "cust", "price"].includes(UI.dialog.type)) A.close(); },
     close: () => {
       if (UI.dialog && UI.dialog.reader) return toast("The card reader is waiting. Tap Cancel first.", true);
+      if (UI.dialog && UI.dialog.giftBusy) return;
+      if (UI.dialog && UI.dialog.type === "pay" && UI.dialog.payments.some((p) => p.gift)) { giftPutBack(UI.dialog.payments.filter((p) => p.gift)); UI.dialog.payments = UI.dialog.payments.filter((p) => !p.gift); }
       if (UI.dialog && UI.dialog.back) { UI.dialog = UI.dialog.back; return renderDialog(); }
       const fresh = UI.dialog && UI.dialog.fresh; UI.dialog = null; renderDialog(); if (fresh) render();
     },
@@ -1649,9 +1692,47 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
     },
     "cash-quick": (el) => { UI.dialog.amount = (Number(el.dataset.v) / 100).toFixed(2); A["pay-add"](); },
     "pay-declined": () => toast("Declined. Try the card again or choose another way to pay."),
+    "gift-look": async () => {
+      const d = UI.dialog; if (!d || d.giftBusy) return;
+      if (giftsBlocked()) return renderDialog();
+      const code = G.normCode(d.giftCode);
+      if (!code) { d.giftInfo = { error: "Type the number from the certificate." }; return renderDialog(); }
+      d.giftBusy = true; d.giftInfo = null; renderDialog();
+      try {
+        const r = await gifts.lookup(code);
+        if (!r.found) d.giftInfo = { code, error: `There's no gift certificate ${code}. Check the number.` };
+        else {
+          d.giftInfo = { code, cert: r.cert };
+          d.amount = (Math.min(paymentState(cartTotals().total, d.payments).due, r.cert.balance) / 100).toFixed(2);
+          if (r.cert.balance <= 0) d.giftInfo.error = "Nothing is left on this certificate.";
+        }
+      } catch (e) { d.giftInfo = { code, error: e.message }; }
+      d.giftBusy = false; if (UI.dialog === d) renderDialog();
+    },
+    "gift-use": async () => {
+      const d = UI.dialog; if (!d || d.giftBusy || !d.giftInfo || !d.giftInfo.cert) return;
+      const c = d.giftInfo.cert; const st = paymentState(cartTotals().total, d.payments);
+      const amt = Math.min(toCents(d.amount) || 0, st.due);
+      if (amt <= 0) return toast("Enter an amount.", true);
+      if (amt > c.balance) return toast(`The certificate only has ${m(c.balance)} left.`, true);
+      const id = G.newId("tab");
+      d.giftBusy = true; renderDialog();
+      try {
+        const r = await gifts.redeem({ code: c.code, amount: amt, id, ref: `Tablet receipt T-${settings.nextReceipt}` });
+        if (r.ok) {
+          d.payments.push({ method: GIFT, amount: amt, ref: G.pretty(c.code), gift: { code: c.code, id, left: r.cert.balance } });
+          d.giftInfo = null; d.giftCode = "";
+          const after = paymentState(cartTotals().total, d.payments);
+          d.amount = (after.due / 100).toFixed(2);
+          if (after.due > 0) { d.method = "Card"; toast(`${m(amt)} taken from the certificate. ${m(after.due)} still to pay.`); }
+        } else d.giftInfo = { code: c.code, cert: r.cert || c, error: r.error };
+      } catch (e) { d.giftInfo = { code: c.code, cert: c, error: e.message }; }
+      d.giftBusy = false; if (UI.dialog === d) renderDialog();
+    },
     "pay-add": () => {
       const d = UI.dialog; const total = cartTotals().total;
       if (d.reader) return;
+      if (d.method === GIFT) return d.giftInfo && d.giftInfo.cert && !d.giftInfo.error && d.giftInfo.code === G.normCode(d.giftCode) ? A["gift-use"]() : A["gift-look"]();
       if (d.method === "Card" && readerOn(d)) return A["reader-send"]();
       const st = paymentState(total, d.payments); const amt = toCents(d.amount);
       if (amt <= 0) return toast("Enter an amount.", true);
@@ -1667,6 +1748,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
     },
     "pay-remove": (el) => {
       const d = UI.dialog; const p = d.payments.splice(Number(el.dataset.i), 1)[0];
+      if (p && p.gift) giftPutBack([p]);
       if (p && p.tendered) d.change = Math.max(0, (d.change || 0) - (p.tendered - p.amount));
       d.amount = (paymentState(cartTotals().total, d.payments).due / 100).toFixed(2);
       renderDialog();
@@ -1729,6 +1811,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
       if (!sync) return toast("The customer list connects in the installed tablet app.", true);
       sync.configure({ base, key }); if (changedKey) sync.reset();
       if (card) { card.configure({ base, key }); card.check(); }
+      if (gifts) { gifts.configure({ base, key }); gifts.check(); }
       if (tagSync) { tagSync.configure({ base, key }); if (changedKey) tagSync.reset(); }
       toast("Connecting…"); const st = await sync.syncNow(); const connected = st.state === "ok";
       if (tagSync && connected) tagSync.syncNow();   // this starts a new sync, so read the result first
@@ -1804,6 +1887,8 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
               catch (e2) { await saveSale(rec); return toast(`The ${m(p.amount)} card charge couldn't be given back: ${e2.message} The sale wasn't voided.`, true); }
             }
           }
+          const paidGifts = rec.payments.filter((p) => p.gift);
+          if (paidGifts.length) { if (!gifts) return toast("Connect this tablet to the website to void a sale paid with a gift certificate.", true); await giftPutBack(paidGifts, true); }
           rec.voided = true; rec.voidedAt = new Date().toISOString(); refreshShelf(); if (sync && rec.customer) sync.void(custOf(rec.customer), recNo(rec)); await saveSale(rec);
           toast(`Receipt ${recNo(rec)} voided.${readerSum ? ` ${m(readerSum)} went back to the card.` : ""}`);
         } };
@@ -1935,7 +2020,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
       lines: UI.cart.map((l, i) => ({ name: l.name, qty: l.qty, price: l.price, disc: l.disc, fixed: !!l.fixed, net: t.perLine[i], ...(l.measure ? { measure: l.measure } : {}), ...(l.tagId ? { tagId: l.tagId } : {}) })),
       customer: UI.cartCustomer || null, tagNos: cartTagNos(),
       cartDisc: UI.cartDisc, subtotal: t.subtotal, discount: t.discount, total: t.total,
-      payments: d.payments.map((p) => ({ method: p.method, amount: p.amount, ...(p.ref ? { ref: p.ref } : {}), ...(p.tendered ? { tendered: p.tendered } : {}), ...(p.reader ? { reader: p.reader } : {}) })),
+      payments: d.payments.map((p) => ({ method: p.method, amount: p.amount, ...(p.ref ? { ref: p.ref } : {}), ...(p.tendered ? { tendered: p.tendered } : {}), ...(p.reader ? { reader: p.reader } : {}), ...(p.gift ? { gift: p.gift } : {}) })),
       change: d.change || 0, voided: false,
     };
     sales.unshift(sale);
