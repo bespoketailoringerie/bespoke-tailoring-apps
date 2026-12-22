@@ -177,6 +177,14 @@ the **Customer list** status button at the top of the screen (both apps work the
   payment, closing the payment window, or voiding the sale puts it back (undo). Voiding a sale that
   sold a certificate voids the certificate, and is refused once it has been used. A certificate line
   can't be returned; a return on a sale paid by certificate can go "Back on gift cert.".
+- Plastic gift cards (the owner's choice: kept independent of the processor): in the sell window, scan
+  or swipe a card and its own number becomes the code (`gift.card`, name "Gift card …", no slip, never
+  renumbered; a card already in use is refused). Leave it empty for a paper certificate. `normCode` also
+  reads magnetic stripe swipes (track 2 `;digits=…?` or track 1 `%Bdigits^…`). In the payment window,
+  the sell window and the gift window any scan or swipe is taken as a card; on the main screen an
+  unknown barcode is looked up as a gift card before offering to label an item with it. Cards should
+  not use 13-digit numbers starting with 28 (that's the paper slips' EAN). No reload yet (that needs
+  an "add value" op on the website).
 - End of day: certificates sold are listed (they're inside the sales total); uses show as "Paid by
   Gift certificate".
 

@@ -1448,7 +1448,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
           <span class="small muted">${c.balance > st.due ? `${m(c.balance - st.due)} stays on the certificate.` : "This uses everything on the certificate."}</span>` : ""}`;
     }
     return `<div class="terminal"><span class="label">Gift certificate</span>
-        <div class="row"><input type="text" id="gift-code" style="max-width:260px;font-size:20px" value="${esc(d.giftCode || "")}" data-in="dlg" data-k="giftCode" placeholder="Number on the certificate" autocomplete="off" inputmode="text">
+        <div class="row"><input type="text" id="gift-code" style="max-width:260px;font-size:20px" value="${esc(d.giftCode || "")}" data-in="dlg" data-k="giftCode" placeholder="Number on the card or certificate" autocomplete="off" inputmode="text">
           <button class="btn" data-act="gift-look" ${d.giftBusy ? "disabled" : ""} style="min-height:52px">Look up</button></div>${found}</div>`;
   }
   async function giftPutBack(list, quiet) {

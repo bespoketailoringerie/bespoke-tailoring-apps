@@ -1142,8 +1142,8 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
         <div class="services" ${UI.cat === CUSTOM ? "hidden" : ""}><span class="label">Alterations &amp; custom</span>
           ${svc.map((s, i) => `<button class="service" data-act="service" data-i="${i}">${esc(s.name)}<span class="money">${m(s.price)}</span></button>`).join("")}
           <button class="service" data-act="custom">+ Custom amount</button>
-          <button class="service gift" data-act="gift-sell">Gift certificate<span class="small">Sell one</span></button>
-          <button class="service gift" data-act="gift-find">Check a gift certificate<span class="small">Balance &amp; history</span></button>
+          <button class="service gift" data-act="gift-sell">Gift card<span class="small">Sell one</span></button>
+          <button class="service gift" data-act="gift-find">Check a gift card<span class="small">Balance &amp; history</span></button>
         </div>
         ${UI.cat === CUSTOM ? `<div class="find plfind"><input type="search" id="plfind" placeholder="Find a price code, or a garment like Shirt or 3 Piece" value="${esc(UI.plSearch || "")}" data-in="plsearch" autocomplete="off" spellcheck="false">
           <span class="small muted" id="plcount">${plCountText()}</span></div>
@@ -1358,7 +1358,7 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
           ${d.fresh ? `<div><span class="label">${rec.kind === "return" ? "Return recorded" : "Sale complete"}</span><h2>${rec.kind === "return" ? `Return R-${rec.no}` : `Receipt #${rec.no}`}</h2>${rec.change ? `<p class="due" style="margin:8px 0 0"><span>Change due</span><span class="money">${m(rec.change)}</span></p>` : ""}</div>`
             : `<div><span class="label">${dateLong(rec.date)}</span><h2>${rec.kind === "return" ? `Return R-${rec.no}` : `Receipt #${rec.no}`}</h2>${rec.voided ? '<span class="pill bad">Voided</span>' : ""}</div>`}
           <button class="btn" data-act="rc-print">Print receipt</button>
-          ${rec.kind !== "return" && rec.lines.some((l) => l.gift) ? `<button class="btn" data-act="rc-gift-print">Print gift certificate${rec.lines.filter((l) => l.gift).length > 1 ? "s" : ""}</button>${rec.lines.some((l) => l.gift && l.gift.queued) ? `<span class="small muted">Waiting to reach the website; it can be used once it has.</span>` : ""}` : ""}
+          ${rec.kind !== "return" && rec.lines.some((l) => l.gift && !l.gift.card) ? `<button class="btn" data-act="rc-gift-print">Print gift certificate${rec.lines.filter((l) => l.gift && !l.gift.card).length > 1 ? "s" : ""}</button>${rec.lines.some((l) => l.gift && l.gift.queued) ? `<span class="small muted">Waiting to reach the website; it can be used once it has.</span>` : ""}` : ""}
           <div style="display:grid;gap:6px"><label class="f"><span>Email receipt to</span><input type="email" id="rc-to" value="${esc(d.to ?? (cust && cust.email) ?? "")}" data-in="dlg" data-k="to" placeholder="customer@example.com"></label>
             <button class="btn" data-act="rc-email">Email receipt</button>${rec.emailedTo ? `<span class="small muted">Last emailed to ${esc(rec.emailedTo)}</span>` : ""}</div>
           ${!d.fresh && rec.kind !== "return" && !rec.voided ? `<div class="row"><button class="btn" data-act="rc-return">Return or exchange items</button>${canVoid ? `<button class="btn ghost danger" data-act="rc-void">Void sale</button>` : ""}</div>` : ""}
@@ -1830,7 +1830,8 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
         try {
           const r = await gifts.issue({ code: l.gift.code, amount: l.paid, buyer: { name: l.gift.buyer || buyer }, ref: `pos-${sale.id}-${i}` });
           if (r.ok) { l.gift.queued = !!r.queued; break; }
-          if (r.taken) { l.gift.code = G.newCode(); l.name = `Gift certificate ${G.pretty(l.gift.code)}`; continue; }
+          if (r.taken && !l.gift.card) { l.gift.code = G.newCode(); l.name = `Gift certificate ${G.pretty(l.gift.code)}`; continue; }
+          if (r.taken) { l.gift.error = `Card ${G.pretty(l.gift.code)} was already in use, so this sale's money isn't on it. Void this sale and sell it on a new card.`; toast(l.gift.error, true); break; }
           l.gift.error = r.error; break;
         } catch (e) { l.gift.queued = true; break; }
       }
@@ -1838,7 +1839,7 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
     await persist();
     if (UI.dialog && UI.dialog.type === "receipt" && UI.dialog.id === sale.id) renderDialog();
     if (sale.lines.some((l) => l.gift && l.gift.queued)) toast("The website couldn't be reached. The gift certificate is saved here and will be sent when it's back; it can be used after that.", true);
-    if (S.settings.receiptPrinter && !PREVIEW) printGiftSlips(sale.lines.filter((l) => l.gift).map((l) => ({ code: l.gift.code, amount: l.paid, buyer: l.gift.buyer || buyer, issuedAt: sale.date })));
+    if (S.settings.receiptPrinter && !PREVIEW) printGiftSlips(sale.lines.filter((l) => l.gift && !l.gift.card).map((l) => ({ code: l.gift.code, amount: l.paid, buyer: l.gift.buyer || buyer, issuedAt: sale.date })));
   }
   function giftSlipDoc(c) {
     const w = S.settings.paper === "letter" ? "360px" : "72mm";
@@ -1897,11 +1898,13 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
   }
   function giftSellHtml(d) {
     const blocked = giftsBlocked();
-    return `<h2>Sell a gift certificate</h2>
+    return `<h2>Sell a gift card or certificate</h2>
       ${blocked ? `<p style="margin:0">${esc(blocked)}</p>` : `<div class="chips">${[2500, 5000, 10000, 25000, 50000, 100000].map((v) => `<button class="chip" data-act="giftsell-quick" data-v="${v}" aria-pressed="${L.toCents(d.amount) === v}">${m(v)}</button>`).join("")}</div>
-      <div class="row"><label class="f"><span>Amount</span><input type="text" id="gs-amt" inputmode="decimal" class="money" style="max-width:160px;font-size:20px" value="${esc(d.amount)}" data-in="dlg" data-k="amount" placeholder="0.00" autofocus></label>
+      <label class="f"><span>Gift card</span><input type="text" id="gs-card" value="${esc(d.card || "")}" data-in="dlg" data-k="card" placeholder="Scan or swipe the plastic card. Leave empty for a paper certificate." autocomplete="off" autofocus></label>
+      ${d.cardNote ? `<div class="readernote ${d.cardBad ? "bad" : "good"}" role="status">${esc(d.cardNote)}</div>` : ""}
+      <div class="row"><label class="f"><span>Amount</span><input type="text" id="gs-amt" inputmode="decimal" class="money" style="max-width:160px;font-size:20px" value="${esc(d.amount)}" data-in="dlg" data-k="amount" placeholder="0.00"></label>
         <label class="f" style="flex:1"><span>From (optional, prints on it)</span><input type="text" id="gs-buyer" value="${esc(d.buyer)}" data-in="dlg" data-k="buyer" placeholder="Who is giving it"></label></div>
-      <span class="small muted">It gets its own number when the sale is finished, and its slip prints with a barcode. Sell several by adding one at a time.</span>`}
+      <span class="small muted">${d.card ? "The card's own number is used. Nothing prints for a plastic card." : "Without a card, it gets its own number and a slip prints with a barcode."} Sell several by adding one at a time.</span>`}
       <div class="foot"><button class="btn" data-act="close">Cancel</button>${blocked ? "" : `<button class="btn primary" data-act="giftsell-add">Add to sale</button>`}</div>`;
   }
 
@@ -3069,12 +3072,23 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
     // gift certificates
     "gift-sell": () => { UI.dialog = { type: "giftsell", amount: "", buyer: UI.customer ? UI.customer.name || "" : "" }; renderDialog(); if (gifts && !gifts.state.checked && S.settings.syncKey) gifts.check().then(() => renderDialog()); },
     "giftsell-quick": (el) => { UI.dialog.amount = (Number(el.dataset.v) / 100).toFixed(2); renderDialog(); },
-    "giftsell-add": () => {
+    "giftsell-add": async () => {
       const d = UI.dialog; const price = L.toCents(d.amount);
       if (giftsBlocked()) return toast(giftsBlocked(), true);
+      if (d.busy) return;
+      const card = d.card ? G.normCode(d.card) : "";
+      if (d.card && !card) { d.cardNote = "That card number can't be read. Scan or swipe it again, or type the number on the card."; d.cardBad = true; return renderDialog(); }
       if (!(price > 0) || price > 1000000) return toast("Enter an amount from $0.01 to $10,000.", true);
-      const code = G.newCode();
-      UI.cart.push({ key: uid(), itemId: null, name: `Gift certificate ${G.pretty(code)}`, size: "", colorId: "", colorName: "", price, qty: 1, taxable: false, disc: null, gift: { code, buyer: String(d.buyer || "").trim().slice(0, 120) } });
+      if (card) {
+        if (UI.cart.some((l) => l.gift && l.gift.code === card)) { d.cardNote = "That card is already on this sale."; d.cardBad = true; return renderDialog(); }
+        // A card that already has money on it can't be sold again.
+        d.busy = true;
+        try { const r = await gifts.lookup(card); if (r.found) { d.busy = false; d.cardNote = `Card ${G.pretty(card)} is already in use, with ${m(r.cert.balance)} left. Use a new card.`; d.cardBad = true; return renderDialog(); } }
+        catch {} // can't check right now: the website refuses a used number when the sale is sent
+        d.busy = false;
+      }
+      const code = card || G.newCode();
+      UI.cart.push({ key: uid(), itemId: null, name: `${card ? "Gift card" : "Gift certificate"} ${G.pretty(code)}`, size: "", colorId: "", colorName: "", price, qty: 1, taxable: false, disc: null, gift: { code, buyer: String(d.buyer || "").trim().slice(0, 120), ...(card ? { card: true } : {}) } });
       UI.dialog = null; renderDialog(); refreshTape();
     },
     "gift-find": () => { UI.dialog = { type: "giftfind", tab: "look", code: "" }; renderDialog(); },
@@ -3147,7 +3161,7 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
       } catch (e) { d.giftInfo = { code: c.code, cert: c, error: e.message }; }
       d.giftBusy = false; if (UI.dialog === d) renderDialog();
     },
-    "rc-gift-print": () => { const rec = currentRec(); const buyer = rec.customer ? rec.customer.name || "" : ""; printGiftSlips(rec.lines.filter((l) => l.gift && !l.gift.voided).map((l) => ({ code: l.gift.code, amount: l.paid, buyer: l.gift.buyer || buyer, issuedAt: rec.date }))); },
+    "rc-gift-print": () => { const rec = currentRec(); const buyer = rec.customer ? rec.customer.name || "" : ""; printGiftSlips(rec.lines.filter((l) => l.gift && !l.gift.card && !l.gift.voided).map((l) => ({ code: l.gift.code, amount: l.paid, buyer: l.gift.buyer || buyer, issuedAt: rec.date }))); },
     "equip-check": () => checkEquipment(),
     "close-day": () => openCloseDay(),
     "close-clockout": async () => {
@@ -3220,7 +3234,7 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
   function handleScan(raw) {
     const code = String(raw || "").trim();
     if (!code) return;
-    if (G && G.isGiftScan(code)) { UI.dialog = { type: "giftfind", code, tab: "look" }; renderDialog(); return A["giftfind-look"](); }
+    if (G && (G.isGiftScan(code) || G.isSwipe(code))) { UI.dialog = { type: "giftfind", code, tab: "look" }; renderDialog(); return A["giftfind-look"](); }
     const rno = L.receiptFromCode(code);
     if (rno != null) {
       const sale = S.sales.find((x) => x.no === rno);
@@ -3229,6 +3243,14 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
       return toast(`Receipt #${rno}. Choose what's coming back.`);
     }
     const hit = findCode(code);
+    if (!hit && gifts && !giftsBlocked() && G.normCode(code)) {
+      // Not an item: it may be a plastic gift card. Ask the website before offering to label an item with it.
+      gifts.lookup(code).then((r) => {
+        if (r.found) { UI.dialog = { type: "giftfind", code, tab: "look", cert: r.cert }; return renderDialog(); }
+        UI.dialog = { type: "assign", code, itemId: "", size: null, colorId: null }; renderDialog();
+      }).catch(() => { UI.dialog = { type: "assign", code, itemId: "", size: null, colorId: null }; renderDialog(); });
+      return;
+    }
     if (!hit) { UI.dialog = { type: "assign", code, itemId: "", size: null, colorId: null }; return renderDialog(); }
     const { it, key } = hit;
     const [size, colorId] = key.split("|");
@@ -3255,7 +3277,7 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
     if (total < 0) payments = [{ method: `Refund · ${d.method === "Card" ? "Card" : "Cash"}`, amount: total }];
     else if (L.paymentState(total, payments).due > 0) return;
     if (credit) payments.unshift({ method: "Exchange credit", amount: credit, ref: `#${UI.credit.saleNo}` });
-    const lines = UI.cart.map((l, i) => ({ itemId: l.itemId, name: l.name, size: l.size, colorId: l.colorId, colorName: l.colorName, qty: l.qty, price: l.price, disc: l.disc, taxable: l.taxable, net: t.perLine[i].net, tax: t.perLine[i].tax, paid: t.perLine[i].paid, returned: 0, ...(l.gift ? { gift: { code: l.gift.code, buyer: l.gift.buyer || "" } } : {}) }));
+    const lines = UI.cart.map((l, i) => ({ itemId: l.itemId, name: l.name, size: l.size, colorId: l.colorId, colorName: l.colorName, qty: l.qty, price: l.price, disc: l.disc, taxable: l.taxable, net: t.perLine[i].net, tax: t.perLine[i].tax, paid: t.perLine[i].paid, returned: 0, ...(l.gift ? { gift: { code: l.gift.code, buyer: l.gift.buyer || "", ...(l.gift.card ? { card: true } : {}) } } : {}) }));
     const cust = UI.customer ? { id: UI.customer.id, name: UI.customer.name, email: UI.customer.email, phone: UI.customer.phone } : null;
     const sale = { id: uid(), kind: "sale", no: S.settings.nextReceipt++, date: new Date().toISOString(), customer: cust, staffId: UI.clerkId || "", staffName: UI.clerkId && staffById(UI.clerkId) ? staffById(UI.clerkId).name : "", lines, cartDisc: UI.cartDisc, subtotal: t.subtotal, discount: t.discount, tax: t.tax, total: t.total, payments, change: d.change || 0, voided: false };
     for (const l of lines) if (l.itemId) {
@@ -3304,8 +3326,10 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
     UI.lastScan = { at: Date.now(), code };
     if (UI.dialog && UI.dialog.type === "equip") { renderDialog(); return toast("The barcode scanner works."); }
     if (UI.view === "settings" && !UI.dialog) { refreshEquip(); return toast("The barcode scanner works."); }
-    if (G && G.isGiftScan(code) && UI.dialog && UI.dialog.type === "pay" && !UI.dialog.reader) { const d = UI.dialog; d.method = GIFT; d.giftCode = code; return A["gift-look"](); }
-    if (G && G.isGiftScan(code) && UI.dialog && UI.dialog.type === "giftfind") { UI.dialog.code = code; return A["giftfind-look"](); }
+    // Gift cards and certificates: in the payment window and the gift windows, a scan or swipe is a card.
+    if (G && UI.dialog && UI.dialog.type === "pay" && !UI.dialog.reader && G.normCode(code)) { const d = UI.dialog; d.method = GIFT; d.giftCode = code; return A["gift-look"](); }
+    if (G && UI.dialog && UI.dialog.type === "giftfind" && G.normCode(code)) { UI.dialog.tab = "look"; UI.dialog.code = code; return A["giftfind-look"](); }
+    if (G && UI.dialog && UI.dialog.type === "giftsell") { UI.dialog.card = code; UI.dialog.cardNote = `Card ${G.pretty(G.normCode(code))} scanned.`; UI.dialog.cardBad = false; renderDialog(); const a = document.getElementById("gs-amt"); if (a) a.focus(); return; }
     if (UI.dialog && UI.dialog.type !== "assign") return toast("Finish or close this window first, then scan again.", true);
     handleScan(code);
   }, true);

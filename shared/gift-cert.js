@@ -9,12 +9,18 @@
   // The number printed on a certificate. A scan of its barcode (EAN-13 "28" + 10 digits + check)
   // gives back the 10 digits; typed numbers may have spaces or dashes.
   function normCode(input) {
+    let raw = String(input || "");
+    // A swipe from a USB magnetic stripe reader: take the card number from track 2 (";1234...=...?")
+    // or track 1 ("%B1234...^NAME^...?").
+    const t2 = /;(\d{4,19})[=?]/.exec(raw), t1 = /%B(\d{4,19})\^/.exec(raw);
+    if (t2 || t1) raw = (t2 || t1)[1];
     // Spaces and dashes don't count, so "GC-1001", "GC 1001" and "gc1001" are the same certificate.
-    let s = String(input || "").toUpperCase().replace(/[\s-]+/g, "");
+    let s = raw.toUpperCase().replace(/[\s-]+/g, "");
     if (/^28\d{11}$/.test(s)) s = s.slice(2, 12);
     return /^[A-Z0-9]{4,20}$/.test(s) ? s : "";
   }
   const isGiftScan = (s) => /^28\d{11}$/.test(String(s || ""));
+  const isSwipe = (s) => /;\d{4,19}[=?]|%B\d{4,19}\^/.test(String(s || ""));
   function eanFor(code) {
     if (!/^\d{10}$/.test(code)) return "";
     const d = "28" + code;
@@ -85,7 +91,7 @@
     };
   }
 
-  const api = { createGiftCerts, normCode, isGiftScan, eanFor, newCode, newId, pretty };
+  const api = { createGiftCerts, normCode, isGiftScan, isSwipe, eanFor, newCode, newId, pretty };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.GiftCerts = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);
