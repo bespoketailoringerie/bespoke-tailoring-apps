@@ -9,10 +9,12 @@ pos/app/customer-sync.js
 pos/app/tag-sync.js
 pos/app/card-pay.js
 pos/app/gift-cert.js
+pos/app/hub-sync.js
 tablet/www/customer-sync.js
 tablet/www/tag-sync.js
 tablet/www/card-pay.js
 tablet/www/gift-cert.js
+tablet/www/hub-sync.js
 tablet/www/capacitor.js
 studio/dist/
 studio/app/fonts/

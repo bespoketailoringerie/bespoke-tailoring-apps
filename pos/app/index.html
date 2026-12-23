@@ -391,6 +391,7 @@ table.mkup td { padding-block: 6px; }
 <script src="tag-sync.js"></script>
 <script src="card-pay.js"></script>
 <script src="gift-cert.js"></script>
+<script src="hub-sync.js"></script>
 <script>// Money math for the register. All amounts are whole cents.
 (function (root) {
   const pct = (v) => Math.max(0, Math.min(100, Number(v) || 0));
@@ -696,6 +697,8 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
     if (!S.sync || typeof S.sync !== "object") S.sync = { cursor: null, outbox: [] };
     if (!S.dayExports || typeof S.dayExports !== "object") S.dayExports = {};
     if (!S.giftSync || typeof S.giftSync !== "object") S.giftSync = { queue: [] };
+    if (!S.hubSync || typeof S.hubSync !== "object") S.hubSync = { sent: {} };
+    if (!S.stockSync || typeof S.stockSync !== "object") S.stockSync = { moves: [], linked: {} };
   }
 
   async function persist() {
@@ -745,7 +748,12 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
     return L.totals(UI.cart.map((l) => ({ price: l.price, qty: l.qty, disc: l.disc, taxable: l.taxable, noDisc: !!l.gift })), UI.cartDisc, S.settings.taxRate);
   }
   const discLabel = (d) => (!d || !d.value ? "" : d.type === "%" ? `${d.value}% off` : `${m(d.value)} off`);
-  function logStock(itemId, key, change, reason) { S.stockLog.push({ at: new Date().toISOString(), itemId, key, change, reason }); }
+  function logStock(itemId, key, change, reason) {
+    S.stockLog.push({ at: new Date().toISOString(), itemId, key, change, reason });
+    // Items that are also website listings share one count with the website (see stockSync).
+    const it = itemById(itemId);
+    if (it && it.webId && stockSync && stockSync.isLinked(it.webId, key)) { stockSync.move(it.webId, key, change, reason); if (S.settings.syncKey) stockSoon(); }
+  }
 
   let toastTimer;
   function toast(msg, bad) {
@@ -889,16 +897,92 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
       gifts = G.createGiftCerts({ base: S.settings.websiteUrl, key: S.settings.syncKey, adapter: { state: () => S.giftSync, saveState: (st) => { S.giftSync = st; persist(); } } });
       if (S.settings.syncKey) gifts.check().then(() => gifts.flush()).catch(() => {});
     }
+    startHub();
     if (S.settings.syncKey) syncAll();
     setInterval(() => { configureSync(); if (S.settings.syncKey) syncAll(); }, 2 * 60 * 1000);
+    // The website's counts for items that are also listings (online sales, edits in the Staff Area).
+    setTimeout(() => { if (S.settings.syncKey) refreshWebStock(); }, 8000);
+    setInterval(() => { if (S.settings.syncKey) refreshWebStock(); }, 15 * 60 * 1000);
   }
-  // Customers first, then the tablet's alteration tags.
-  const syncAll = () => { if (gifts && S.settings.syncKey) gifts.flush().catch(() => {}); return tagSync ? tagSync.syncNow() : sync.syncNow(); };
+  // Customers first, then the tablet's alteration tags, then everything else to the hub.
+  const syncAll = () => {
+    if (gifts && S.settings.syncKey) gifts.flush().catch(() => {});
+    const done = tagSync ? tagSync.syncNow() : sync.syncNow();
+    if (S.settings.syncKey) Promise.resolve(done).then(() => Promise.all([hub && hub.syncNow(), stockSync && stockSync.syncNow()])).then(() => persist()).catch(() => {});
+    return done;
+  };
+
+  // ---------- the hub: every sale, return, time clock punch, shift, note, drawer count, employee,
+  // item and the settings also live on the website (shared/hub-sync.js) ----------
+  let hub = null;
+  let stockSync = null;
+  const HUB_SECRET = new Set(["syncKey", "smtpPass"]);
+  function hubRecords() {
+    const out = [];
+    for (const x of S.sales) out.push({ kind: "sale", id: "pos-" + x.id, data: x });
+    for (const x of S.returns) out.push({ kind: "return", id: "pos-" + x.id, data: x });
+    for (const [kind, list] of [["punch", S.punches], ["shift", S.shifts], ["note", S.notes], ["drawer", S.drawers], ["staff", S.staff], ["item", S.items]]) for (const x of list) if (x && x.id) out.push({ kind, id: x.id, data: x });
+    out.push({ kind: "settings", id: "pos", data: Object.fromEntries(Object.entries(S.settings).filter(([k]) => !HUB_SECRET.has(k))) });
+    if (S.priceList) out.push({ kind: "settings", id: "pos-pricelist", data: S.priceList });
+    return out;
+  }
+  function startHub() {
+    if (!window.HubSync) return;
+    hub = window.HubSync.createHubSync({ base: S.settings.websiteUrl, key: S.settings.syncKey, adapter: { records: hubRecords, state: () => S.hubSync, saveState: (st) => { S.hubSync = st; } } });
+    stockSync = window.HubSync.createStockSync({
+      base: S.settings.websiteUrl, key: S.settings.syncKey,
+      adapter: { state: () => S.stockSync, saveState: (st) => { S.stockSync = st; }, apply: (avail) => { if (applyWebStock(avail)) { persist(); if (UI.view === "stock" || UI.view === "register") render(); } } },
+    });
+  }
+  let stockTimer = null;
+  const stockSoon = () => { clearTimeout(stockTimer); stockTimer = setTimeout(() => { if (stockSync) stockSync.syncNow().then(() => persist()); }, 3000); };
+  // Take the website's counts for linked sizes, unless a change made here is still on its way.
+  function applyWebStock(avail) {
+    const waiting = new Set(S.stockSync.moves.map((m) => m.webId + "|" + m.key));
+    let changed = false;
+    for (const it of S.items) {
+      const a = it.webId && avail[it.webId];
+      if (!a) continue;
+      for (const k of keysOf(it)) {
+        if (!(k in a) || !stockSync.isLinked(it.webId, k) || waiting.has(it.webId + "|" + k)) continue;
+        if (Number(it.stock[k] || 0) !== a[k]) { it.stock[k] = a[k]; changed = true; }
+      }
+    }
+    return changed;
+  }
+  // Read the website's listings and link each size of each item that came from the website.
+  // The first time a size is linked: if its count was ever changed on this register, the register's
+  // count goes to the website; otherwise the register takes the website's count.
+  async function refreshWebStock() {
+    if (!stockSync || PREVIEW || !S.items.some((i) => i.webId)) return;
+    const r = await pos.fetchProducts(S.settings.websiteUrl).catch(() => null);
+    if (!r || !r.ok) return;
+    const avail = {};
+    for (const p of r.products || []) if (p && p.id && p.avail) avail[p.id] = p.avail;
+    let linked = 0;
+    for (const it of S.items) {
+      if (!it.webId || !avail[it.webId]) continue;
+      for (const k of keysOf(it)) {
+        if (stockSync.isLinked(it.webId, k) || !(k in avail[it.webId])) continue;
+        const touched = S.stockLog.some((l) => l.itemId === it.id && l.key === k);
+        if (touched) stockSync.link(it.webId, k, Number(it.stock[k] || 0), "Count from the register");
+        else { S.stockSync.linked[it.webId + "|" + k] = true; it.stock[k] = avail[it.webId][k]; }
+        linked++;
+      }
+    }
+    // Counts this register just sent are still waiting, so this only takes the website's counts;
+    // the reply to the send brings the new ones.
+    const took = applyWebStock(avail);
+    if (took || linked) { persist(); if (UI.view === "stock" || UI.view === "register") render(); }
+    if (linked) await stockSync.syncNow();
+  }
   function configureSync() {
     sync.configure({ base: S.settings.websiteUrl, key: S.settings.syncKey });
     if (card && (card._base !== S.settings.websiteUrl || card._key !== S.settings.syncKey)) { card._base = S.settings.websiteUrl; card._key = S.settings.syncKey; card.configure({ base: S.settings.websiteUrl, key: S.settings.syncKey }); if (S.settings.syncKey) card.check(); }
     if (tagSync) tagSync.configure({ base: S.settings.websiteUrl, key: S.settings.syncKey });
     if (gifts) gifts.configure({ base: S.settings.websiteUrl, key: S.settings.syncKey });
+    if (hub) hub.configure({ base: S.settings.websiteUrl, key: S.settings.syncKey });
+    if (stockSync) stockSync.configure({ base: S.settings.websiteUrl, key: S.settings.syncKey });
   }
 
   // ---------- alteration tags from the website ----------
@@ -2810,6 +2894,8 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
       const st = await sync.syncNow();
       if (st.state !== "ok") return toast(st.error, true);
       const ts = tagSync ? await tagSync.syncNow() : { state: "ok" };
+      if (hub) await hub.syncNow();
+      if (stockSync) await stockSync.syncNow();
       if (ts.state === "unavailable") toast(`Customer list synced. ${S.customers.length} customer${S.customers.length === 1 ? "" : "s"} on this computer.`);
       else if (ts.state === "ok") toast(`Synced. ${S.customers.length} customer${S.customers.length === 1 ? "" : "s"} and ${S.tags.length} tag${S.tags.length === 1 ? "" : "s"} on this computer.`);
       else toast(ts.error, true);
