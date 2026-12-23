@@ -951,8 +951,8 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
     return changed;
   }
   // Read the website's listings and link each size of each item that came from the website.
-  // The first time a size is linked: if its count was ever changed on this register, the register's
-  // count goes to the website; otherwise the register takes the website's count.
+  // This register is where stock is counted, so the first time a size is linked its count here goes
+  // to the website (the owner's choice); after that they stay one count.
   async function refreshWebStock() {
     if (!stockSync || PREVIEW || !S.items.some((i) => i.webId)) return;
     const r = await pos.fetchProducts(S.settings.websiteUrl).catch(() => null);
@@ -964,9 +964,7 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
       if (!it.webId || !avail[it.webId]) continue;
       for (const k of keysOf(it)) {
         if (stockSync.isLinked(it.webId, k) || !(k in avail[it.webId])) continue;
-        const touched = S.stockLog.some((l) => l.itemId === it.id && l.key === k);
-        if (touched) stockSync.link(it.webId, k, Number(it.stock[k] || 0), "Count from the register");
-        else { S.stockSync.linked[it.webId + "|" + k] = true; it.stock[k] = avail[it.webId][k]; }
+        stockSync.link(it.webId, k, Number(it.stock[k] || 0), "Count from the register");
         linked++;
       }
     }
@@ -2246,6 +2244,8 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
             <div class="small"><span class="label">Backup folder</span><div class="num" style="word-break:break-all">${esc(s.backupFolder || "The app's own folder on this computer")}</div></div>
             <div class="row"><button class="btn" data-act="backup-choose">Choose folder</button><button class="btn" data-act="backup-now">Back up now</button><button class="btn ghost" data-act="backup-open">Open folder</button><button class="btn ghost danger" data-act="backup-restore">Restore a backup</button></div>
             <div class="small muted" id="appinfo">${UI.info && UI.info.version ? `Version ${esc(UI.info.version)} · data file: ${esc(UI.info.dataFile)}` : ""}</div></div></section>
+          <section class="panel"><div class="in"><h3 class="banner">Start fresh</h3><p class="small muted" style="margin:0">For the day this register goes into service: clears the test sales, returns, time clock, schedule, shift notes, drawer counts and stock history. Items and their counts, employees, settings and the price list stay. A backup is made first.</p>
+            <div class="row"><button class="btn ghost danger" data-act="start-fresh">Start fresh…</button></div></div></section>
         </div></div></div>`;
   }
 
@@ -3295,6 +3295,28 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
     "backup-choose": async () => { if (PREVIEW) return toast("In the installed app, this lets you pick a folder."); const f = await pos.chooseBackupFolder(); if (f) { S.settings.backupFolder = f; await persist(); render(); toast("Backups will go to that folder."); } },
     "backup-now": async () => { if (PREVIEW) return toast("In the installed app, this saves a backup copy now."); const r = await pos.backupNow(S); r.ok ? toast("Backed up to " + r.file) : toast(r.error, true); },
     "backup-open": () => { if (PREVIEW) return toast("In the installed app, this opens the backup folder."); pos.openBackupFolder(S); },
+    "start-fresh": () => asManager(() => {
+      const n = { sales: S.sales.length, returns: S.returns.length, punches: S.punches.length, shifts: S.shifts.length, notes: S.notes.length, drawers: S.drawers.length, moves: S.stockLog.length };
+      const parts = [[n.sales, "sale"], [n.returns, "return"], [n.punches, "time clock entry", "time clock entries"], [n.shifts, "scheduled shift"], [n.notes, "shift note"], [n.drawers, "drawer count"], [n.moves, "stock change"]]
+        .filter(([k]) => k).map(([k, one, many]) => `${k} ${k === 1 ? one : many || one + "s"}`);
+      UI.dialog = { type: "confirm", title: "Start fresh?",
+        text: `${parts.length ? "This clears " + esc(parts.join(", ")) + "." : "There's nothing to clear."} Items and their counts, employees, settings and the price list stay, and the website's copies of the cleared records are removed at the next sync. A backup is saved first, so <b>Restore a backup</b> can undo it.`,
+        yes: "Start fresh",
+        run: async () => {
+          if (!PREVIEW) { const b = await pos.backupNow(S).catch(() => null); if (!b || !b.ok) return toast("The backup didn't save, so nothing was cleared. Check the backup folder and try again.", true); }
+          // Test sales on a customer come off that customer's spending on the website too.
+          if (sync) for (const rec of S.sales) if (rec.customer && !rec.voided) sync.void(custOf(rec.customer), rec.no);
+          S.sales = []; S.returns = []; S.punches = []; S.shifts = []; S.notes = []; S.drawers = []; S.stockLog = [];
+          S.dayExports = {}; S.closedDays = {};
+          // Stock links start over too, so this register's counts are sent to the website again.
+          S.stockSync = { moves: [], linked: {} };
+          UI.cart = []; await persist(); render();
+          toast("Started fresh. Count your stock and the counts go to the website.");
+          if (S.settings.syncKey) syncAll();
+          if (S.settings.syncKey) setTimeout(refreshWebStock, 4000);
+        } };
+      renderDialog();
+    }),
     "backup-restore": () => {
       if (PREVIEW) return toast("In the installed app, this restores a saved backup.");
       UI.dialog = { type: "confirm", title: "Restore a backup?", text: "Everything in the app is replaced by the backup you choose. Today's data is backed up first, so you can undo this.", yes: "Choose backup",

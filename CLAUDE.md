@@ -100,9 +100,13 @@ the **Customer list** status button at the top of the screen (both apps work the
 - One stock count for POS items with a `webId` (brought in from the website Shop): every `logStock`
   on a linked size queues a move (`S.stockSync.moves`), sent within a few seconds; the website's count
   (avail) is taken on startup, every 15 minutes and from each send's reply, except for sizes with a
-  move still waiting. Linking a size the first time: if the register ever changed that count (it has
-  a stockLog entry) the register's count goes to the website (`set`), otherwise the register takes the
-  website's.
+  move still waiting. The POS is where stock is counted (the owner's choice): linking a size the first
+  time sends the register's count to the website (`set`).
+- The POS is the store next door's register (it's at the owner's apartment for testing until then);
+  the tablet is the tailoring shop's. Settings > **Start fresh** (manager PIN, backup first) clears
+  test sales, returns, punches, shifts, notes, drawer counts, stock history, day exports and stock
+  links, voids test sales on customers, and keeps items/counts, staff, settings and the price list; the
+  hub gets the cleared records as deleted at the next sync.
 
 ## Card reader
 
