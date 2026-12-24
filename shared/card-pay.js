@@ -7,6 +7,8 @@
 //   await cp.start(cents, ref, note)       -> payment { id, status: "pending", ... }
 //   const w = cp.watch(id, (p) => ...)     -> calls back with each update until the payment is finished;
 //                                             w.stop() to stop asking
+//   await cp.recent(isoTime)               -> sales typed on the reader itself since then, or null when the
+//                                             website doesn't list them yet
 //   await cp.cancel(id) / cp.void(id) / cp.refund(id, cents, ref)
 // A payment's status is one of pending, succeeded, failed, canceled, voided, refunded, partially_refunded.
 (function (root) {
@@ -74,6 +76,7 @@
       configure(o) { if (o.base != null) base = String(o.base).replace(/\/+$/, ""); if (o.key != null) key = o.key; state.checked = false; if (!key) state.ready = false; },
       start: async (amount, ref, note) => (await call("POST", "", { op: "start", amount: Math.round(amount), ref, note: note || "" })).payment,
       get: async (id) => (await call("GET", "?id=" + encodeURIComponent(id))).payment,
+      recent: async (since) => { const j = await call("GET", "?recent=" + encodeURIComponent(since)); return Array.isArray(j.sales) ? j.sales : null; },
       cancel: async (id) => (await call("POST", "", { op: "cancel", id })).payment,
       void: async (id) => (await call("POST", "", { op: "void", id })).payment,
       refund: async (id, amount, ref) => (await call("POST", "", { op: "refund", id, ...(amount ? { amount: Math.round(amount) } : {}), ref: ref || "" })).payment,

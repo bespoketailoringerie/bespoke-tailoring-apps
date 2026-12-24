@@ -140,8 +140,12 @@ the **Customer list** status button at the top of the screen (both apps work the
   receipt number never change. Tags close, or stay open marked Paid. Paid less = a discount, or the
   balance is rung up next; paid more = an "Extra paid on the terminal" line. `sale.match` keeps what's
   needed for `undoMatch`. The customer's spending is only sent once matched.
-- Merchant360 doesn't tell us about these sales yet. If its API can list them, add them as the same
-  kind of sale (`typed`, `needsTag`) and the rest works as is.
+- They also come in by themselves: `pullTerminal` asks the website (`/api/card-pay?recent=`, website `next`)
+  every 2 minutes for sales run on the reader itself, from `settings.termSince` (when this was first on).
+  Each becomes the same kind of sale with `auto: true`; the payment's id is kept as `payments[].term`.
+  A sale already rung up as Card keyed into the terminal (same amount, within an hour; typed ones the same
+  day) takes the payment instead, and `takeTerminal` does the reverse. Voided on the terminal: an unmatched
+  sale is voided too, a matched one shows a note. Not tried against the live account yet.
 
 ## Waiting changes
 

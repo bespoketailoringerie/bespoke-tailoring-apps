@@ -738,9 +738,10 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
       },
     });
     linkBadge();
-    if (link.key) syncAll();
+    if (link.key) { syncAll(); pullTerminal(); }
     setInterval(() => { if (link.key && document.visibilityState === "visible") syncAll(); }, 60 * 1000);
-    document.addEventListener("visibilitychange", () => { if (link.key && document.visibilityState === "visible") syncAll(); });
+    setInterval(() => { if (document.visibilityState === "visible") pullTerminal(); }, 2 * 60 * 1000);
+    document.addEventListener("visibilitychange", () => { if (link.key && document.visibilityState === "visible") { syncAll(); pullTerminal(); } });
   }
   // Customers first, then tags (a new customer needs its website id before its tags can go up).
   let hub = null;    // sales and settings to the website's hub
@@ -998,6 +999,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
     </div>`;
   }
 
+  const termBack = (s) => ((s.payments || []).map((p) => p.term && p.term.back).filter(Boolean)[0] || "");
   // One finished sale. A card sale typed on the terminal gets a button to match it to its tag.
   function saleRowHtml(s, withDay) {
     const when = (withDay ? new Date(s.date).toLocaleDateString([], { month: "short", day: "numeric" }) + ", " : "") + timeOf(s.date);
@@ -1005,12 +1007,77 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
     const what = [s.customer && s.typed ? custName(s.customer) : "", s.tagNos && s.tagNos.length && s.typed ? "Tag " + s.tagNos.map((n) => "#" + n).join(", ") : "", s.lines.map((l) => l.name).join(", ")].filter(Boolean).join(" · ");
     return `<div class="salerow${need ? " need" : ""}"><button class="${s.voided ? "void" : ""}" data-act="sale-open" data-id="${esc(s.id)}">
         <span class="no">${recNo(s)}</span>
-        <span class="what">${when} · ${esc(what)}${s.voided ? " · voided" : ""}</span>
+        <span class="what">${when} · ${esc(what)}${s.voided ? " · voided" : ""}${!s.voided && termBack(s) ? ` · <b>${termBack(s)} on the terminal</b>` : ""}</span>
         <span class="amt">${m(s.total)}</span></button>
       ${need ? `<button class="btn small primary match" data-act="match-open" data-id="${esc(s.id)}">Match to tag</button>` : ""}</div>`;
   }
 
   // ---------- card sales typed on the terminal, matched to a tag ----------
+  // The website lists sales run on the terminal itself (card.recent). Each becomes a sale here that needs
+  // a tag, once: a payment's id is kept as payments[].term. A sale already rung up here as a card payment
+  // keyed into the terminal takes the payment instead, so nothing is counted twice.
+  const TERM_KEY = "bespoke-term-last";
+  const term = { busy: false, on: false, error: "" };
+  const HOUR = 36e5, near = (a, b) => Math.abs(new Date(a) - new Date(b));
+  const keyedPay = (p) => p.method === "Card" && !p.reader && !p.term;
+  const termOf = (x) => ({ id: x.id, last4: x.last4 || "", auth: x.auth || "", brand: x.brand || "" });
+  // Sales that came in by themselves and nobody has matched yet, for this amount.
+  const waitingAuto = (amount) => sales.filter((s) => s.auto && s.needsTag && !s.voided && !s.match && s.total === amount);
+  async function pullTerminal() {
+    if (!card || !link.key || term.busy || (UI.dialog && UI.dialog.type === "pay")) return;
+    term.busy = true;
+    try {
+      if (!settings.termSince) { settings.termSince = new Date().toISOString(); await saveSettings(); }
+      let last = ""; try { last = localStorage.getItem(TERM_KEY) || ""; } catch {}
+      // Look back a day each time, in case the terminal reports a sale late.
+      const since = Math.max(Date.parse(settings.termSince), (Date.parse(last) || 0) - 24 * HOUR), asked = new Date().toISOString();
+      const list = await card.recent(new Date(since).toISOString());
+      if (!list) { term.on = false; term.error = ""; return; }
+      term.on = true; term.error = "";
+      if (UI.dialog && UI.dialog.type === "pay") return;   // a sale is being finished: look again next time
+      const changed = new Set(); let added = 0, lastSale = null;
+      const pays = []; for (const s of sales) for (const p of s.payments || []) pays.push({ s, p });
+      for (const x of list) {
+        const had = pays.find(({ p }) => (p.term && p.term.id === x.id) || (p.reader && p.reader.id === x.id));
+        if (had) {
+          const back = x.status === "voided" || x.status === "refunded" ? x.status : x.refunded > 0 ? "partly refunded" : "";
+          if (had.p.term && back && had.p.term.back !== back) {
+            had.p.term.back = back; changed.add(had.s);
+            if (back !== "partly refunded" && had.s.auto && had.s.needsTag && !had.s.voided) had.s.voided = true;
+          }
+          continue;
+        }
+        if (x.status !== "succeeded" || x.refunded > 0) continue;
+        // Already recorded here by hand? The closest one in time takes it.
+        const mine = pays.filter(({ s, p }) => !s.voided && keyedPay(p) && p.amount === x.amount && (s.typed ? dayOf(s.date) === dayOf(x.at) : near(s.date, x.at) <= HOUR))
+          .sort((a, b) => near(a.s.date, x.at) - near(b.s.date, x.at))[0];
+        if (mine) { mine.p.term = termOf(x); if (!mine.p.ref) mine.p.ref = window.CardPay.describe(x).slice(0, 40); changed.add(mine.s); continue; }
+        const ref = window.CardPay.describe(x).slice(0, 40);
+        const sale = { id: uid(), no: settings.nextReceipt++, date: x.at, device: "tablet", typed: true, auto: true, needsTag: true,
+          lines: [{ name: "Card sale from the terminal", qty: 1, price: x.amount, disc: null, fixed: false, net: x.amount }], customer: null, tagNos: [],
+          cartDisc: null, subtotal: x.amount, discount: 0, total: x.amount, payments: [{ method: "Card", amount: x.amount, ...(ref ? { ref } : {}), term: termOf(x) }], change: 0, voided: false };
+        const at = sales.findIndex((s) => s.date < sale.date); sales.splice(at < 0 ? sales.length : at, 0, sale);
+        pays.push({ s: sale, p: sale.payments[0] }); changed.add(sale); added++; lastSale = sale;
+      }
+      for (const s of changed) await saveSale(s);
+      if (added) await saveSettings();
+      try { localStorage.setItem(TERM_KEY, asked); } catch {}
+      if (changed.size && UI.view === "register" && !UI.dialog) render();
+      if (added) toast(added === 1 ? `${m(lastSale.total)} card sale came in from the terminal. Match it to a tag on the Register page.` : `${added} card sales came in from the terminal. Match them to tags on the Register page.`);
+    } catch (e) { term.error = e.offline ? "" : e.message; }
+    finally { term.busy = false; }
+  }
+  // A sale just rung up here with its card keyed into the terminal: if that payment had already come in by
+  // itself, this sale takes it and the waiting one goes away.
+  function takeTerminal(sale) {
+    for (const p of sale.payments.filter(keyedPay)) {
+      const w = waitingAuto(p.amount).filter((s) => near(s.date, sale.date) <= HOUR).sort((a, b) => near(a.date, sale.date) - near(b.date, sale.date))[0];
+      if (!w) continue;
+      p.term = w.payments[0].term; if (!p.ref && w.payments[0].ref) p.ref = w.payments[0].ref;
+      sales = sales.filter((s) => s !== w);
+    }
+  }
+
   // What a tag comes to for matching: a tag marked Paid still counts at its full price.
   const matchPrice = (t) => { const x = tagTotal({ ...t, paid: null }); return { sum: x.sum, unset: x.unset }; };
   const canMatch = (s) => s && !s.voided && !(s.tagNos && s.tagNos.length) && s.total > 0;
@@ -1601,7 +1668,8 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
     }
     if (d.type === "term") {
       return wrap(`<h2>Card sale typed on the terminal</h2>
-        <p style="margin:0">Record a card payment that's already approved on the terminal. Nothing gets charged from here.</p>
+        <p style="margin:0">Record a card payment that's already approved on the terminal. Nothing gets charged from here.${term.on ? " Sales typed on the terminal also come in by themselves after a few minutes, so you only need this if one is missing." : ""}</p>
+        ${term.error ? `<p class="small" style="margin:0"><b>Terminal sales aren't coming in by themselves right now:</b> ${esc(term.error)}</p>` : ""}
         <label class="f"><span>Amount paid</span><input type="text" id="term-amt" class="money" inputmode="decimal" autocomplete="off" placeholder="0.00" style="max-width:200px;font-size:26px" value="${esc(d.amount)}" data-in="dlg" data-k="amount" autofocus></label>
         <label class="f"><span>Last 4 of the card or approval code (optional)</span><input type="text" id="term-ref" autocomplete="off" style="max-width:240px" value="${esc(d.ref)}" data-in="dlg" data-k="ref"></label>
         <div class="foot"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-act="term-save">Save and match to a tag</button></div>`);
@@ -2087,7 +2155,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
       toast("This tablet is now the tablet's copy on the website. Its sales and settings go up at the next sync.");
       syncAll();
     },
-    "link-sync": async () => { if (sync) { renderDialog(); await syncAll(); renderDialog(); } },
+    "link-sync": async () => { if (sync) { renderDialog(); await syncAll(); await pullTerminal(); renderDialog(); } },
     "link-save": async () => {
       const d = UI.dialog; const key = String(d.key || "").trim(), base = String(d.base || "").trim().replace(/\/+$/, "");
       if (!key) return toast("Paste in the tablet key first.", true);
@@ -2158,6 +2226,8 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
       const amount = toCents(d.amount);
       if (!(amount > 0)) return toast("Enter the amount that was paid.", true);
       const ref = String(d.ref || "").trim().slice(0, 40);
+      const came = waitingAuto(amount).filter((s) => dayOf(s.date) === today())[0];
+      if (came) { UI.dialog = { type: "match", id: came.id, pick: [], q: "" }; render(); renderDialog(); return toast(`That ${m(amount)} sale already came in from the terminal at ${timeOf(came.date)}, so it wasn't added twice.`); }
       const sale = { id: uid(), no: settings.nextReceipt++, date: new Date().toISOString(), device: "tablet", typed: true, needsTag: true,
         lines: [{ name: "Card sale typed on the terminal", qty: 1, price: amount, disc: null, fixed: false, net: amount }], customer: null, tagNos: [],
         cartDisc: null, subtotal: amount, discount: 0, total: amount, payments: [{ method: "Card", amount, ...(ref ? { ref } : {}) }], change: 0, voided: false };
@@ -2341,6 +2411,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
       payments: d.payments.map((p) => ({ method: p.method, amount: p.amount, ...(p.ref ? { ref: p.ref } : {}), ...(p.tendered ? { tendered: p.tendered } : {}), ...(p.reader ? { reader: p.reader } : {}), ...(p.gift ? { gift: p.gift } : {}) })),
       change: d.change || 0, voided: false,
     };
+    takeTerminal(sale);
     sales.unshift(sale);
     // Tags on this sale are now paid: closed, and kept on the customer with the receipt.
     const paidTags = [];
