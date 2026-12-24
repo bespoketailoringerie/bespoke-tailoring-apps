@@ -365,6 +365,12 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
 .tagrange { display: flex; flex-wrap: wrap; gap: 8px; }
 .tagrange .chip[aria-pressed="true"] { background: var(--red); color: var(--bg); }
 .tagrange .chip .n { opacity: .75; margin-left: 4px; }
+.azrow { display: grid; grid-template-columns: repeat(13, minmax(0, 1fr)); gap: 5px; }
+.azrow button { min-height: 48px; padding: 0; border: 2px solid var(--red); background: var(--card); color: var(--red); font-family: var(--f-mono); font-weight: 700; font-size: 18px; cursor: pointer; }
+.azrow button:active { background: var(--gold-soft); }
+.azrow button[aria-pressed="true"] { background: var(--red); color: var(--bg); }
+.azrow button:disabled { opacity: .3; cursor: default; }
+@media (max-width: 640px) { .azrow { grid-template-columns: repeat(7, minmax(0, 1fr)); } }
 .tagrange { gap: 6px; }
 .tagrange .chip { padding: 8px 10px; font-size: 12.5px; letter-spacing: 0.06em; }
 .tagrange .chip .n { margin-left: 2px; }
@@ -1075,14 +1081,47 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
       <input type="text" id="${id}" placeholder="${esc(placeholder)}" value="${esc(value)}" data-in="${kind}" autocomplete="off" aria-label="${esc(placeholder)}">
       <button type="button" class="clear" data-act="search-clear" data-for="${id}" aria-label="Clear search" ${value ? "" : "hidden"}>✕</button></div>`;
 
-  // Tags tab: every open tag, soonest due first, grouped by when it's due. The search matches the
-  // customer's name or phone, the tag number, or anything written on the tag.
-  function tagMatches(t, q) {
-    if (!q) return true;
+  // Tags tab: every open tag, soonest due first, grouped by when it's due.
+  // The search looks through every open tag, finished or not, and puts the likeliest first:
+  // names starting with what was typed, then the tag number or phone, then anything else on the tag.
+  const plain = (v) => String(v || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const nameWords = (c) => plain(c && c.name).split(/[^a-z0-9']+/).map((w) => w.replace(/'/g, "")).filter(Boolean);
+  // The A to Z button a tag belongs under: the first letter of the customer's first name ("#" when there's no name).
+  const firstLetter = (t) => { const m1 = plain((customers.find((x) => x.id === t.customerId) || {}).name).match(/[a-z]/); return m1 ? m1[0].toUpperCase() : "#"; };
+  function editDistance(a, b) {
+    let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+      const row = [i];
+      for (let k = 1; k <= b.length; k++) row[k] = Math.min(prev[k] + 1, row[k - 1] + 1, prev[k - 1] + (a[i - 1] === b[k - 1] ? 0 : 1));
+      prev = row;
+    }
+    return prev[b.length];
+  }
+  const soundsClose = (w, name) => w.length >= 3 && [-1, 0, 1].some((d) => editDistance(w, name.slice(0, w.length + d)) <= (w.length >= 7 ? 2 : 1));
+  // How well a tag fits: 0 first name, 1 another part of the name, 2 tag number or phone, 3 inside the name,
+  // 4 the alterations, notes or email, 5 a name spelled nearly the same, -1 not at all.
+  function tagRank(t, q) {
     const c = customers.find((x) => x.id === t.customerId) || {};
-    const hay = [custName(c), c.phone, c.email, "#" + t.no, String(t.no), t.notes, ...tagLines(t).map((l) => l.name + " " + l.measure)].join(" ").toLowerCase();
-    const qd = phoneDigits(q);
-    return q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w)) || (qd.length >= 3 && phoneDigits(c.phone).includes(qd));
+    const words = plain(q).replace(/'/g, "").split(/\s+/).filter(Boolean), names = nameWords(c);
+    if (!words.length) return -1;
+    if (words.every((w) => names.some((n) => n.startsWith(w)))) return names[0].startsWith(words[0]) ? 0 : 1;
+    const qd = phoneDigits(q), digitsOnly = /^[\d\s().+#-]+$/.test(q);
+    if (digitsOnly && qd && (String(t.no) === qd || (qd.length >= 3 && phoneDigits(c.phone).includes(qd)))) return 2;
+    if (words.every((w) => plain(c.name).includes(w))) return 3;
+    const hay = plain([custName(c), c.phone, c.email, "#" + t.no, t.notes, ...tagLines(t).map((l) => l.name + " " + l.measure)].join(" ")).replace(/'/g, "");
+    if (words.every((w) => hay.includes(w))) return 4;
+    if (!digitsOnly && words.every((w) => names.some((n) => soundsClose(w, n)))) return 5;
+    return -1;
+  }
+  function searchHtml(q) {
+    const who = (t) => plain(custName(customers.find((x) => x.id === t.customerId)));
+    const hits = tags.filter((t) => t.status !== "closed").map((t) => ({ t, r: tagRank(t, q), n: who(t) })).filter((x) => x.r >= 0)
+      .sort((a, b) => a.r - b.r || (a.t.finished ? 0 : 1) - (b.t.finished ? 0 : 1) || (a.n < b.n ? -1 : a.n > b.n ? 1 : (a.t.no || 0) - (b.t.no || 0)));
+    const group = (title, list) => list.length ? `<div class="grp"><span class="label">${title} <span class="n">${list.length}</span></span>
+        <div class="tagcards">${list.map((x) => tagCardHtml(x.t, true, true)).join("")}</div></div>` : "";
+    const main = hits.filter((x) => x.r <= 3), more = hits.filter((x) => x.r === 4), close = hits.filter((x) => x.r === 5);
+    if (!main.length && !more.length && !close.length) return `<div class="empty">No open or finished tag matches “${esc(q)}”. It may already be picked up and paid: look on the Customers tab.</div>`;
+    return group("Best matches", main) + (main.length ? "" : group("Names spelled close to that", close)) + group("Found in the alterations or notes", more);
   }
   // Open tags still being worked on, and open tags marked Finished (done, waiting to be picked up and paid).
   const workTags = () => tags.filter((t) => t.status !== "closed" && !t.finished);
@@ -1093,10 +1132,11 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
     const any = open.length || fin.length;
     return `<div class="page"><div class="wrap">
       <div style="display:flex;gap:12px 18px;align-items:end;flex-wrap:wrap"><div><span class="label">Tags</span><h2>Open tags</h2></div>
-        ${any ? `<button class="chip finbtn" data-act="tag-range" data-r="fin" aria-pressed="${UI.tagRange === "fin"}">✓ Finished <span class="n">${fin.length}</span></button>` : ""}
+        ${any ? `<button class="chip finbtn" data-act="tag-range" data-r="fin" aria-pressed="${UI.tagRange === "fin" && !tagQuery()}">✓ Finished <span class="n">${fin.length}</span></button>` : ""}
         <span class="muted" style="margin-left:auto">${open.length} open${late ? ` · <b style="color:var(--red)">${late} overdue</b>` : ""}</span></div>
       ${any ? searchBox("tag-q", "tagq", UI.tagQ || "", "Find a tag by name, phone, tag number or alteration") : ""}
-      ${any ? `<div class="chips tagrange" id="tagrange">${rangeChipsHtml(open)}</div>` : ""}
+      ${any ? `<div class="azrow" id="azrow" role="group" aria-label="First name starts with">${azHtml()}</div>
+      <div class="chips tagrange" id="tagrange">${rangeChipsHtml(open)}</div>` : ""}
       <div class="board" id="board">${boardHtml()}</div></div></div>`;
   }
   // Show only the tags due in one stretch: overdue, today, tomorrow, the next 7 days, the week after, or the week after that.
@@ -1109,8 +1149,25 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
     ["w2", "2 weeks", (t) => t.due && t.due > dayPlus(7) && t.due <= dayPlus(14)],
     ["w3", "3 weeks", (t) => t.due && t.due > dayPlus(14) && t.due <= dayPlus(21)],
   ];
-  const rangeChipsHtml = (open) => TAG_RANGES.map(([k, l, test]) => `<button class="chip" data-act="tag-range" data-r="${k}" aria-pressed="${(UI.tagRange || "all") === k}">${l} <span class="n">${open.filter(test).length}</span></button>`).join("");
+  const rangeChipsHtml = (open) => TAG_RANGES.map(([k, l, test]) => `<button class="chip" data-act="tag-range" data-r="${k}" aria-pressed="${(UI.tagRange || "all") === k && !tagQuery()}">${l} <span class="n">${open.filter(test).length}</span></button>`).join("");
+  const tagQuery = () => String(UI.tagQ || "").trim();
+  const tagRangeNow = () => UI.tagRange === "fin" ? ["fin", "Finished", () => true] : TAG_RANGES.find(([k]) => k === (UI.tagRange || "all")) || TAG_RANGES[0];
+  // A to Z by first name, within the list being shown. Letters nobody has are faded.
+  function azHtml() {
+    const range = tagRangeNow(), list = (range[0] === "fin" ? finishedTags() : workTags()).filter(range[2]);
+    const have = new Set(list.map(firstLetter)), on = tagQuery() ? "" : UI.tagLetter || "";
+    return [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ", ...(have.has("#") || on === "#" ? ["#"] : [])]
+      .map((l) => `<button data-act="tag-letter" data-l="${l}" aria-pressed="${on === l}" aria-label="${l === "#" ? "No name" : l}" ${have.has(l) || on === l ? "" : "disabled"}>${l}</button>`).join("");
+  }
+  // Redraw the list and its filter buttons, leaving the search box (and the keyboard) alone.
+  function refreshTags() {
+    const set = (id, html) => { const e = document.getElementById(id); if (e) e.innerHTML = html; };
+    set("board", boardHtml()); set("azrow", azHtml()); set("tagrange", rangeChipsHtml(workTags()));
+    const f = document.querySelector(".finbtn"); if (f) f.setAttribute("aria-pressed", String(UI.tagRange === "fin" && !tagQuery()));
+  }
+  function clearTagSearch() { UI.tagQ = ""; const i = document.getElementById("tag-q"); if (i) { i.value = ""; clearBtn(i); i.blur(); } }
   function boardHtml() {
+    if (tagQuery()) return searchHtml(tagQuery());
     const isFin = UI.tagRange === "fin";
     const open = isFin ? finishedTags() : workTags();
     if (isFin && !open.length) return `<div class="empty">No finished tags. Tick <b>Finished</b> on a tag when the work is done, and it waits here until it's picked up.</div>`;
@@ -1118,11 +1175,18 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
         <svg class="glyph" viewBox="0 0 72 72" aria-hidden="true"><rect x="22" y="8" width="28" height="56" fill="none" stroke="var(--red)" stroke-width="2"/><circle cx="36" cy="18" r="4" fill="none" stroke="var(--red)" stroke-width="2"/><path d="M28 32h16M28 40h16M28 48h10" stroke="var(--gold)" stroke-width="2"/></svg>
         <h3 style="font-size:24px">No open tags</h3>
         <p class="muted" style="margin:0;max-width:46ch">Open a tag from a customer on the Customers tab. Open tags show here, soonest due first.</p></div></div>`;
-    const q = String(UI.tagQ || "").trim();
     if (!open.length) return `<div class="empty">Every open tag is finished. They're under <b>Finished</b>.</div>`;
-    const range = isFin ? ["fin", "Finished", () => true] : TAG_RANGES.find(([k]) => k === (UI.tagRange || "all")) || TAG_RANGES[0];
-    const shown = open.filter((t) => tagMatches(t, q) && range[2](t));
-    if (!shown.length) return `<div class="empty">${q ? `No open tags match “${esc(q)}”${range[0] !== "all" ? ` in ${esc(range[1])}` : ""}.` : `No tags ${{ late: "are overdue", d0: "are due today", d1: "are due tomorrow", fin: "are finished" }[range[0]] || `due in ${esc(range[1].toLowerCase())}`}.`}</div>`;
+    const range = tagRangeNow(), letter = UI.tagLetter;
+    const shown = open.filter((t) => range[2](t) && (!letter || firstLetter(t) === letter));
+    if (letter) {
+      const what = letter === "#" ? "with no name" : `first name ${letter}`, inList = range[0] === "all" ? "Open" : range[1];
+      if (!shown.length) return `<div class="empty">No tags here ${letter === "#" ? "without a name" : `for a first name starting with ${letter}`}. Tap ${letter} again to see everyone.</div>`;
+      const who = (t) => plain(custName(customers.find((x) => x.id === t.customerId)));
+      shown.sort((a, b) => who(a) < who(b) ? -1 : who(a) > who(b) ? 1 : (a.no || 0) - (b.no || 0));
+      return `<div class="grp"><span class="label">${esc(inList)} · ${what} <span class="n">${shown.length}</span></span>
+        <div class="tagcards">${shown.map((t) => tagCardHtml(t, true, true)).join("")}</div></div>`;
+    }
+    if (!shown.length) return `<div class="empty">No tags ${{ late: "are overdue", d0: "are due today", d1: "are due tomorrow", fin: "are finished" }[range[0]] || `due in ${esc(range[1].toLowerCase())}`}.</div>`;
     const key = (t) => t.due || "9999-99-99";
     const sorted = shown.sort((a, b) => key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : (a.no || 0) - (b.no || 0));
     const t0 = today(), t1 = dayPlus(1), t7 = dayPlus(7);
@@ -1578,7 +1642,10 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
     refreshTape();
   }
   const A = {
-    nav: (el) => { UI.view = el.dataset.v; render(); },
+    nav: (el) => {
+      if (UI.view !== el.dataset.v) { UI.tagLetter = ""; UI.tagQ = ""; }   // the next pickup starts with a fresh list
+      UI.view = el.dataset.v; render();
+    },
     scrim: (el, ev) => { if (ev.target === el && UI.dialog && !["pay", "tag", "cust", "price"].includes(UI.dialog.type)) A.close(); },
     close: () => {
       if (UI.dialog && UI.dialog.reader) return toast("The card reader is waiting. Tap Cancel first.", true);
@@ -1841,7 +1908,8 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
       const input = document.getElementById(el.dataset.for); if (!input) return;
       input.value = ""; input.dispatchEvent(new Event("input", { bubbles: true })); input.focus();
     },
-    "tag-range": (el) => { UI.tagRange = el.dataset.r; const w = document.getElementById("board"); if (w) w.innerHTML = boardHtml(); document.querySelectorAll('[data-act="tag-range"]').forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.r === UI.tagRange))); },
+    "tag-range": (el) => { UI.tagRange = el.dataset.r; clearTagSearch(); refreshTags(); },
+    "tag-letter": (el) => { UI.tagLetter = UI.tagLetter === el.dataset.l && !tagQuery() ? "" : el.dataset.l; clearTagSearch(); refreshTags(); },
     "tag-finish": async (el) => {
       const t = tags.find((x) => x.id === el.dataset.id); if (!t || t.status === "closed") return;
       if (t.finished) delete t.finished; else t.finished = new Date().toISOString();
@@ -2069,7 +2137,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
   document.addEventListener("input", (ev) => {
     const el = ev.target; const kind = el.dataset.in;
     if (kind === "custq") { UI.custQ = el.value; const w = document.getElementById("who-list"); if (w) w.innerHTML = whoListHtml(); clearBtn(el); return; }
-    if (kind === "tagq") { UI.tagQ = el.value; const w = document.getElementById("board"); if (w) w.innerHTML = boardHtml(); clearBtn(el); return; }
+    if (kind === "tagq") { UI.tagQ = el.value; UI.tagLetter = ""; refreshTags(); clearBtn(el); return; }
     if (!kind || !UI.dialog) return;
     if (kind === "tagp") {
       const k = el.dataset.k; const r = UI.dialog.tag.items[k] = UI.dialog.tag.items[k] || { on: false, qty: 1 };
