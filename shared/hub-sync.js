@@ -146,7 +146,7 @@
     const base = String(opts.base || "").replace(/\/+$/, "");
     if (!opts.key || !base || !f) throw new Error("Connect this register to the website first (Customer list button).");
     const j = await callApi(f, base, opts.key, "GET", `/api/hub-sync?terminal=${encodeURIComponent(opts.terminal)}&live=1`);
-    return { records: (j.records || []).filter((r) => r && !r.deleted) };
+    return { records: (j.records || []).filter((r) => r && !r.deleted && (!r.terminal || r.terminal === opts.terminal)) };   // an older website sends every register's
   }
 
   const api = { createHubSync, createStockSync, fetchRecords, print };

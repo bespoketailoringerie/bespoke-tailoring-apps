@@ -2177,7 +2177,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
         run: async () => {
           try { localStorage.setItem(LS + "-before-restore", localStorage.getItem(LS) || ""); } catch {}
           const keepNo = { nextReceipt: settings.nextReceipt, nextTag: settings.nextTag };
-          sales = got;
+          sales = [...got].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : (Number(b.no) || 0) - (Number(a.no) || 0)));   // newest first, as the app keeps them
           settings = { ...settings, ...st.data };
           const maxNo = sales.reduce((a, x) => Math.max(a, Number(String(x.no || "").replace(/\D/g, "")) || 0), 0);
           settings.nextReceipt = Math.max(Number(settings.nextReceipt) || START_NO, Number(keepNo.nextReceipt) || 0, maxNo + 1);

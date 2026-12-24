@@ -3339,6 +3339,8 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
           const keep = Object.fromEntries(KEEP.map((k) => [k, S.settings[k]]));
           S.sales = list("sale"); S.returns = list("return"); S.punches = list("punch"); S.shifts = list("shift");
           S.notes = list("note"); S.drawers = list("drawer"); S.staff = list("staff"); S.items = list("item");
+          const oldestFirst = (a, b) => String(a.date || "").localeCompare(String(b.date || "")) || (Number(a.no) || 0) - (Number(b.no) || 0);
+          S.sales.sort(oldestFirst); S.returns.sort(oldestFirst);
           S.settings = { ...defaults().settings, ...settingsRec.data, ...keep };
           const maxNo = (arr) => arr.reduce((a, x) => Math.max(a, Number(x.no) || 0), 0);
           S.settings.nextReceipt = Math.max(Number(S.settings.nextReceipt) || 1001, maxNo(S.sales) + 1);
