@@ -23,6 +23,9 @@ backups, updates).
 - `tag-sync.js`: alteration tags, via `/api/tag-sync`
 - `card-pay.js`: the card reader (PAX A920 Pro on Merchant360, Electronic Payments), via `/api/card-pay`
 - `gift-cert.js`: gift certificate balances, via `/api/gift-cert`
+- `hub-sync.js`: the hub (from 1.23): `createHubSync` sends every other record to `/api/hub-sync`
+  (fingerprints what was sent; records gone from the register are sent as deleted), and
+  `createStockSync` sends stock changes for website listings to `/api/stock-sync`
 
 ## Publishing a new version
 
@@ -85,6 +88,25 @@ the **Customer list** status button at the top of the screen (both apps work the
 - If the website doesn't have an endpoint yet (404), the apps treat it as "not set up" and keep data.
 - Changing what a register sends must stay compatible with the website's endpoints (deploy the
   website change first, or together).
+
+## The hub (1.23, `hub` branch until the weekend of Dec 26, 2026)
+
+- The website keeps a copy of everything: the POS sends sales and returns (ids `pos-<id>`), punches,
+  shifts, notes, drawer counts, staff, items and its settings (`settings:pos`, without `syncKey` /
+  `smtpPass`; the price list as `settings:pos-pricelist`); the tablet sends its sales (`tab-<id>`) and
+  settings (`settings:tablet`). State: POS `S.hubSync`, tablet `hubState` (`{ sent }`). Runs after the
+  customer and tag syncs (every 2 minutes on the POS, every minute on the tablet, and Sync now).
+  Push only for now; a second register (the store next door) would also pull.
+- One stock count for POS items with a `webId` (brought in from the website Shop): every `logStock`
+  on a linked size queues a move (`S.stockSync.moves`), sent within a few seconds; the website's count
+  (avail) is taken on startup, every 15 minutes and from each send's reply, except for sizes with a
+  move still waiting. The POS is where stock is counted (the owner's choice): linking a size the first
+  time sends the register's count to the website (`set`).
+- The POS is the store next door's register (it's at the owner's apartment for testing until then);
+  the tablet is the tailoring shop's. Settings > **Start fresh** (manager PIN, backup first) clears
+  test sales, returns, punches, shifts, notes, drawer counts, stock history, day exports and stock
+  links, voids test sales on customers, and keeps items/counts, staff, settings and the price list; the
+  hub gets the cleared records as deleted at the next sync.
 
 ## Card reader
 

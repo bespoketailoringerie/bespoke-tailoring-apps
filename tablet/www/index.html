@@ -451,6 +451,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
 <script src="tag-sync.js"></script>
 <script src="card-pay.js"></script>
 <script src="gift-cert.js"></script>
+<script src="hub-sync.js"></script>
 <script src="version.js"></script>
 <script>
 (() => {
@@ -631,7 +632,8 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
   let link = { base: "https://ilovemisspookie.netlify.app", key: "" };   // this tablet's connection to the website
   let tagState = { cursor: null, dirty: [], deletes: [] };   // tags waiting to go to the website
   let giftState = { queue: [] };   // gift certificate changes waiting to reach the website
-  const writeLocal = () => { try { localStorage.setItem(LS, JSON.stringify({ settings, sales, customers, tags, syncState, tagState, giftState, link })); } catch {} };
+  let hubState = { sent: {} };     // which sales and settings the website's hub already has
+  const writeLocal = () => { try { localStorage.setItem(LS, JSON.stringify({ settings, sales, customers, tags, syncState, tagState, giftState, hubState, link })); } catch {} };
 
   async function saveSettings() {
     writeLocal();
@@ -700,13 +702,28 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
       },
     });
     startTagSync();
+    // Every sale on this tablet, and its settings, also go to the website's hub (shared/hub-sync.js).
+    if (window.HubSync) hub = window.HubSync.createHubSync({
+      base: link.base, key: link.key,
+      adapter: {
+        records: () => [...sales.map((x) => ({ kind: "sale", id: "tab-" + x.id, data: x })), { kind: "settings", id: "tablet", data: settings }],
+        state: () => hubState,
+        saveState: (st) => { hubState = st; writeLocal(); },
+      },
+    });
     linkBadge();
     if (link.key) syncAll();
     setInterval(() => { if (link.key && document.visibilityState === "visible") syncAll(); }, 60 * 1000);
     document.addEventListener("visibilitychange", () => { if (link.key && document.visibilityState === "visible") syncAll(); });
   }
   // Customers first, then tags (a new customer needs its website id before its tags can go up).
-  const syncAll = () => { if (gifts && link.key) gifts.flush().catch(() => {}); return tagSync ? tagSync.syncNow() : sync.syncNow(); };
+  let hub = null;    // sales and settings to the website's hub
+  const syncAll = () => {
+    if (gifts && link.key) gifts.flush().catch(() => {});
+    const done = tagSync ? tagSync.syncNow() : sync.syncNow();
+    if (hub && link.key) Promise.resolve(done).then(() => hub.syncNow()).catch(() => {});
+    return done;
+  };
 
   // ---------- alteration tags on the website (installed app) ----------
   // Every tag saved, sent to the register, paid or deleted here goes to the website, so the shop
@@ -808,7 +825,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
 
   async function connect() {
     const local = readLocal();
-    if (local) { settings = { ...settings, ...local.settings }; sales = local.sales || []; customers = local.customers || []; syncState = local.syncState || syncState; tagState = local.tagState || tagState; giftState = local.giftState || giftState; link = { ...link, ...(local.link || {}) }; tags = local.tags || []; }
+    if (local) { settings = { ...settings, ...local.settings }; sales = local.sales || []; customers = local.customers || []; syncState = local.syncState || syncState; tagState = local.tagState || tagState; hubState = local.hubState || hubState; giftState = local.giftState || giftState; link = { ...link, ...(local.link || {}) }; tags = local.tags || []; }
     settings.tagPrices = settings.tagPrices || {}; settings.tagOrder = settings.tagOrder || {}; settings.nextTag = settings.nextTag || START_TAG;
     try { db = await window.claude?.use?.("db"); } catch { db = null; }
     if (!db) {
@@ -1813,6 +1830,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
       if (card) { card.configure({ base, key }); card.check(); }
       if (gifts) { gifts.configure({ base, key }); gifts.check(); }
       if (tagSync) { tagSync.configure({ base, key }); if (changedKey) tagSync.reset(); }
+      if (hub) hub.configure({ base, key });
       toast("Connecting…"); const st = await sync.syncNow(); const connected = st.state === "ok";
       if (tagSync && connected) tagSync.syncNow();   // this starts a new sync, so read the result first
       if (connected) { UI.dialog = null; renderDialog(); render(); toast(`Connected. ${customers.length} customer${customers.length === 1 ? "" : "s"} on this tablet.`); }
