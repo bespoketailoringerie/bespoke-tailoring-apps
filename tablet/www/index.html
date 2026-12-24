@@ -724,10 +724,31 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
   }
   // Customers first, then tags (a new customer needs its website id before its tags can go up).
   let hub = null;    // sales and settings to the website's hub
+  // Before this install sends anything for the first time: if the website already has a copy of this
+  // tablet (a new tablet, or the app's data was cleared), sending is held so the empty tablet doesn't
+  // overwrite that copy's settings, and staff are offered Restore or Start as a new tablet.
+  async function hubFirstCheck() {
+    if (!hub) return false;
+    if (hubState.checked || Object.keys(hubState.sent || {}).length) { hubState.checked = true; return true; }
+    if (hubState.hold) return false;
+    let recs;
+    try { recs = (await window.HubSync.fetchRecords({ base: link.base, key: link.key, terminal: "tablet" })).records; }
+    catch { return false; }
+    if (!recs.length) { hubState.checked = true; writeLocal(); return true; }
+    hubState.hold = { sales: recs.filter((r) => r.kind === "sale").length };
+    writeLocal();
+    if (!UI.dialog) {
+      UI.dialog = { type: "confirm", title: "The website has a copy of this tablet",
+        text: `It holds ${hubState.hold.sales} sales and the tablet's services and prices. If this is a new tablet, or its data was cleared, restore it from there. Until you choose, nothing from this tablet is sent, so the copy stays as it is. (You can also choose later with the Customer list button.)`,
+        yes: "Restore…", run: () => A["hub-restore"]() };
+      renderDialog();
+    }
+    return false;
+  }
   const syncAll = () => {
     if (gifts && link.key) gifts.flush().catch(() => {});
     const done = tagSync ? tagSync.syncNow() : sync.syncNow();
-    if (hub && link.key) Promise.resolve(done).then(() => hub.syncNow()).catch(() => {});
+    if (hub && link.key) Promise.resolve(done).then(() => hubFirstCheck()).then((go) => go && hub.syncNow()).catch(() => {});
     return done;
   };
 
@@ -1441,6 +1462,8 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
         <p style="margin:0"><b>${esc(line)}</b>${sync && sync.pending() ? ` ${sync.pending()} change${sync.pending() === 1 ? "" : "s"} waiting to send.` : ""}</p>
         <label class="f"><span>Tablet key</span><input type="text" id="lk-key" value="${esc(d.key)}" data-in="dlg" data-k="key" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="TABLET_APP_KEY from Netlify"></label>
         <label class="f"><span>Website address</span><input type="text" id="lk-base" value="${esc(d.base)}" data-in="dlg" data-k="base" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+        ${link.key && hubState.hold ? `<p class="small" style="margin:0"><b>Sending to the website is paused.</b> The website has a copy of this tablet (${hubState.hold.sales} sales). Restore it, or start this as a new tablet (its sales and settings then go up as they are). <button class="btn ghost small" data-act="hub-restore">Restore…</button> <button class="btn ghost small" data-act="hub-new">Start as a new tablet</button></p>`
+          : link.key ? `<p class="small muted" style="margin:0">New tablet, or lost this one's data? <button class="btn ghost small" data-act="hub-restore">Restore this tablet from the website…</button></p>` : ""}
         <div class="foot">${link.key ? `<button class="btn ghost left" data-act="link-off">Disconnect</button>` : ""}<button class="btn" data-act="close">Close</button>
           ${link.key ? `<button class="btn" data-act="link-sync">Sync now</button>` : ""}<button class="btn primary" data-act="link-save">${link.key ? "Save" : "Connect"}</button></div>`);
     }
@@ -1885,6 +1908,39 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
     },
     "fullscreen": async () => { const ok = await setFullscreen(!fsOn); if (!ok) toast("Full screen isn't available here.", true); },
     "link-open": () => { UI.dialog = { type: "link", key: link.key, base: link.base }; renderDialog(); },
+    // Rebuild this tablet from the website's copy (the hub): its sales and settings. Customers and
+    // alteration tags come back through the normal syncs.
+    "hub-restore": async () => {
+      let recs;
+      try { recs = (await window.HubSync.fetchRecords({ base: link.base, key: link.key, terminal: "tablet" })).records; }
+      catch (e) { return toast(e.message, true); }
+      const got = recs.filter((r) => r.kind === "sale").map((r) => r.data);
+      const st = recs.find((r) => r.kind === "settings" && r.id === "tablet");
+      if (!recs.length || !st) return toast("The website doesn't have a copy of this tablet yet, so there's nothing to restore.", true);
+      UI.dialog = { type: "confirm", title: "Restore this tablet from the website?",
+        text: `This replaces the tablet's ${sales.length} sales with the website's ${got.length}, and its services, prices and receipt and tag numbers with the website's copy. Customers and alteration tags come back by themselves. A copy of what's on the tablet now is kept on it first.`,
+        yes: "Restore",
+        run: async () => {
+          try { localStorage.setItem(LS + "-before-restore", localStorage.getItem(LS) || ""); } catch {}
+          const keepNo = { nextReceipt: settings.nextReceipt, nextTag: settings.nextTag };
+          sales = got;
+          settings = { ...settings, ...st.data };
+          const maxNo = sales.reduce((a, x) => Math.max(a, Number(String(x.no || "").replace(/\D/g, "")) || 0), 0);
+          settings.nextReceipt = Math.max(Number(settings.nextReceipt) || START_NO, Number(keepNo.nextReceipt) || 0, maxNo + 1);
+          settings.nextTag = Math.max(Number(settings.nextTag) || START_TAG, Number(keepNo.nextTag) || 0);
+          for (const t of tags) if (t.no && t.no >= settings.nextTag) settings.nextTag = t.no + 1;
+          hubState = { checked: true, sent: Object.fromEntries([...sales.map((x) => ["sale:tab-" + x.id, window.HubSync.print(x)]), ["settings:tablet", window.HubSync.print(settings)]]) };
+          writeLocal(); render();
+          toast(`Restored ${sales.length} sales and the tablet's settings from the website.`);
+          syncAll();
+        } };
+      renderDialog();
+    },
+    "hub-new": async () => {
+      hubState = { checked: true, sent: {} }; writeLocal(); renderDialog();
+      toast("This tablet is now the tablet's copy on the website. Its sales and settings go up at the next sync.");
+      syncAll();
+    },
     "link-sync": async () => { if (sync) { renderDialog(); await syncAll(); renderDialog(); } },
     "link-save": async () => {
       const d = UI.dialog; const key = String(d.key || "").trim(), base = String(d.base || "").trim().replace(/\/+$/, "");

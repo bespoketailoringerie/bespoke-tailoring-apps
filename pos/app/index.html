@@ -908,7 +908,7 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
   const syncAll = () => {
     if (gifts && S.settings.syncKey) gifts.flush().catch(() => {});
     const done = tagSync ? tagSync.syncNow() : sync.syncNow();
-    if (S.settings.syncKey) Promise.resolve(done).then(() => Promise.all([hub && hub.syncNow(), stockSync && stockSync.syncNow()])).then(() => persist()).catch(() => {});
+    if (S.settings.syncKey) Promise.resolve(done).then(() => hubFirstCheck()).then((go) => Promise.all([go && hub && hub.syncNow(), stockSync && stockSync.syncNow()])).then(() => persist()).catch(() => {});
     return done;
   };
 
@@ -933,6 +933,27 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
       base: S.settings.websiteUrl, key: S.settings.syncKey,
       adapter: { state: () => S.stockSync, saveState: (st) => { S.stockSync = st; }, apply: (avail) => { if (applyWebStock(avail)) { persist(); if (UI.view === "stock" || UI.view === "register") render(); } } },
     });
+  }
+  // Before this install sends anything for the first time: if the website already has a copy of this
+  // register (a new computer, or a lost data file), sending is held so the empty register doesn't
+  // overwrite that copy's settings, and staff are offered Restore or Start as a new register.
+  async function hubFirstCheck() {
+    if (!hub) return false;
+    if (S.hubSync.checked || Object.keys(S.hubSync.sent || {}).length) { S.hubSync.checked = true; return true; }
+    if (S.hubSync.hold) return false;
+    let recs;
+    try { recs = (await window.HubSync.fetchRecords({ base: S.settings.websiteUrl, key: S.settings.syncKey, terminal: "pos" })).records; }
+    catch { return false; } // offline or not set up yet: ask again next time
+    if (!recs.length) { S.hubSync.checked = true; persist(); return true; }
+    S.hubSync.hold = { sales: recs.filter((r) => r.kind === "sale").length, items: recs.filter((r) => r.kind === "item").length };
+    persist();
+    if (!UI.dialog) {
+      UI.dialog = { type: "confirm", title: "The website has a copy of this register",
+        text: `It holds ${S.hubSync.hold.sales} sales and ${S.hubSync.hold.items} items from this register. If this is a new computer, or this one lost its data, restore it from there. Until you choose, nothing from this computer is sent, so the copy stays as it is. (You can also choose later with the Customer list button.)`,
+        yes: "Restore…", run: () => A["hub-restore"]() };
+      renderDialog();
+    }
+    return false;
   }
   let stockTimer = null;
   const stockSoon = () => { clearTimeout(stockTimer); stockTimer = setTimeout(() => { if (stockSync) stockSync.syncNow().then(() => persist()); }, 3000); };
@@ -1412,6 +1433,8 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
         <p style="margin:0" id="lk-status">${linkLine()}</p>
         <label class="f"><span>This computer's key</span><input type="password" id="lk-key" value="${esc(d.key)}" data-in="dlg" data-k="key" autocomplete="off" spellcheck="false" placeholder="POS_APP_KEY from Netlify"></label>
         <label class="f"><span>Website address</span><input type="text" id="lk-base" value="${esc(d.base)}" data-in="dlg" data-k="base" autocomplete="off" spellcheck="false"></label>
+        ${S.settings.syncKey && S.hubSync && S.hubSync.hold ? `<p class="small" style="margin:0"><b>Sending to the website is paused.</b> The website has a copy of this register (${S.hubSync.hold.sales} sales). Restore it onto this computer, or start this computer as a new register (its records then go up as they are). <button class="btn ghost small" data-act="hub-restore">Restore…</button> <button class="btn ghost small" data-act="hub-new">Start as a new register</button></p>`
+          : S.settings.syncKey ? `<p class="small muted" style="margin:0">New computer, or lost this one's data? <button class="btn ghost small" data-act="hub-restore">Restore this register from the website…</button></p>` : ""}
         <div class="foot">${S.settings.syncKey ? `<button class="btn ghost left" data-act="link-off">Disconnect</button>` : ""}<button class="btn" data-act="close">Close</button>
           ${S.settings.syncKey ? `<button class="btn" data-act="sync-now">Sync now</button>` : ""}<button class="btn primary" data-act="link-save">${S.settings.syncKey ? "Save" : "Connect"}</button></div>`);
     }
@@ -3295,6 +3318,50 @@ window.DEFAULT_PRICE_LIST = {"name":"Dress","updated":"Aug 13, 2026, 5:29 PM","c
     "backup-choose": async () => { if (PREVIEW) return toast("In the installed app, this lets you pick a folder."); const f = await pos.chooseBackupFolder(); if (f) { S.settings.backupFolder = f; await persist(); render(); toast("Backups will go to that folder."); } },
     "backup-now": async () => { if (PREVIEW) return toast("In the installed app, this saves a backup copy now."); const r = await pos.backupNow(S); r.ok ? toast("Backed up to " + r.file) : toast(r.error, true); },
     "backup-open": () => { if (PREVIEW) return toast("In the installed app, this opens the backup folder."); pos.openBackupFolder(S); },
+    // Rebuild this register from the website's copy (the hub): for a new computer, or one whose data
+    // file was lost. Customers, tags and gift cards come back through the normal syncs.
+    "hub-restore": () => asManager(async () => {
+      let recs;
+      try { recs = (await window.HubSync.fetchRecords({ base: S.settings.websiteUrl, key: S.settings.syncKey, terminal: "pos" })).records; }
+      catch (e) { return toast(e.message, true); }
+      const by = {};
+      for (const r of recs) (by[r.kind] = by[r.kind] || []).push(r);
+      const list = (k) => (by[k] || []).map((r) => r.data);
+      const settingsRec = (by.settings || []).find((r) => r.id === "pos");
+      if (!recs.length || !settingsRec) return toast("The website doesn't have a copy of this register yet, so there's nothing to restore.", true);
+      const n = (k) => (by[k] || []).length;
+      UI.dialog = { type: "confirm", title: "Restore this register from the website?",
+        text: `This replaces what's on this computer with the website's copy: ${n("sale")} sales, ${n("return")} returns, ${n("punch")} time clock entries, ${n("shift")} scheduled shifts, ${n("note")} shift notes, ${n("drawer")} drawer counts, ${n("staff")} employees and ${n("item")} items, plus the settings and price list. This computer's key, email password, printer, cash drawer and folders stay as they are. The stock history isn't on the website, so it starts over. A backup of this computer's data is saved first.`,
+        yes: "Restore",
+        run: async () => {
+          if (!PREVIEW) { const b = await pos.backupNow(S).catch(() => null); if (!b || !b.ok) return toast("The backup didn't save, so nothing was changed. Check the backup folder and try again.", true); }
+          const KEEP = ["websiteUrl", "syncKey", "smtpPass", "receiptPrinter", "drawerPort", "dayFolder", "backupFolder"];
+          const keep = Object.fromEntries(KEEP.map((k) => [k, S.settings[k]]));
+          S.sales = list("sale"); S.returns = list("return"); S.punches = list("punch"); S.shifts = list("shift");
+          S.notes = list("note"); S.drawers = list("drawer"); S.staff = list("staff"); S.items = list("item");
+          S.settings = { ...defaults().settings, ...settingsRec.data, ...keep };
+          const maxNo = (arr) => arr.reduce((a, x) => Math.max(a, Number(x.no) || 0), 0);
+          S.settings.nextReceipt = Math.max(Number(S.settings.nextReceipt) || 1001, maxNo(S.sales) + 1);
+          S.settings.nextReturn = Math.max(Number(S.settings.nextReturn) || 1, maxNo(S.returns) + 1);
+          const pl = (by.settings || []).find((r) => r.id === "pos-pricelist");
+          if (pl) S.priceList = pl.data;
+          S.stockLog = []; S.dayExports = {}; S.closedDays = {};
+          S.stockSync = { moves: [], linked: {} };
+          migrate();
+          // What the website already has doesn't need sending again.
+          S.hubSync = { checked: true, sent: Object.fromEntries(hubRecords().map((r) => [r.kind + ":" + r.id, window.HubSync.print(r.data)])) };
+          UI.cart = []; await persist(); render();
+          toast(`Restored ${S.sales.length} sales, ${S.items.length} items and ${S.staff.length} employees from the website.`);
+          syncAll();
+        } };
+      renderDialog();
+    }),
+    "hub-new": () => asManager(async () => {
+      S.hubSync = { checked: true, sent: {} };
+      await persist(); renderDialog();
+      toast("This computer is now the register's copy on the website. Its records go up at the next sync.");
+      syncAll();
+    }),
     "start-fresh": () => asManager(() => {
       const n = { sales: S.sales.length, returns: S.returns.length, punches: S.punches.length, shifts: S.shifts.length, notes: S.notes.length, drawers: S.drawers.length, moves: S.stockLog.length };
       const parts = [[n.sales, "sale"], [n.returns, "return"], [n.punches, "time clock entry", "time clock entries"], [n.shifts, "scheduled shift"], [n.notes, "shift note"], [n.drawers, "drawer count"], [n.moves, "stock change"]]

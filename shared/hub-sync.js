@@ -139,7 +139,17 @@
     };
   }
 
-  const api = { createHubSync, createStockSync, print };
+  // Restoring a register onto a new device: everything this register sent to the hub that is still
+  // there (deleted records left out). Returns { records: [{ kind, id, data }] }.
+  async function fetchRecords(opts) {
+    const f = opts.fetch || (typeof fetch !== "undefined" ? fetch.bind(root) : null);
+    const base = String(opts.base || "").replace(/\/+$/, "");
+    if (!opts.key || !base || !f) throw new Error("Connect this register to the website first (Customer list button).");
+    const j = await callApi(f, base, opts.key, "GET", `/api/hub-sync?terminal=${encodeURIComponent(opts.terminal)}&live=1`);
+    return { records: (j.records || []).filter((r) => r && !r.deleted) };
+  }
+
+  const api = { createHubSync, createStockSync, fetchRecords, print };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.HubSync = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

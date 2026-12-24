@@ -107,6 +107,13 @@ the **Customer list** status button at the top of the screen (both apps work the
   test sales, returns, punches, shifts, notes, drawer counts, stock history, day exports and stock
   links, voids test sales on customers, and keeps items/counts, staff, settings and the price list; the
   hub gets the cleared records as deleted at the next sync.
+- **Restoring a device from the website (1.24):** the Customer list window has "Restore this
+  register/tablet from the website" (`hub-restore`): fetches `hub-sync?terminal=…&live=1` and replaces
+  the device's records and settings (POS keeps its key, email password, printer, drawer and folders;
+  backup first; receipt numbers never go backwards; stock history starts over). A fresh install that
+  has never sent anything first asks the website (`hubFirstCheck`): if a copy of that register is
+  there, sending is held (`hold`) until staff choose Restore or "Start as a new register/tablet"
+  (`hub-new`), so an empty device can't overwrite the copy's settings.
 
 ## Card reader
 
