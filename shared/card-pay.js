@@ -74,7 +74,10 @@
       check,
       watch,
       configure(o) { if (o.base != null) base = String(o.base).replace(/\/+$/, ""); if (o.key != null) key = o.key; state.checked = false; if (!key) state.ready = false; },
-      start: async (amount, ref, note) => (await call("POST", "", { op: "start", amount: Math.round(amount), ref, note: note || "" })).payment,
+      start: async (amount, ref, note) => {
+        const j = await call("POST", "", { op: "start", amount: Math.round(amount), ref, note: note || "" });
+        return j.timing ? { ...j.payment, timing: j.timing } : j.payment;   // timing: { m360, total, first? } in ms
+      },
       get: async (id) => (await call("GET", "?id=" + encodeURIComponent(id))).payment,
       recent: async (since) => { const j = await call("GET", "?recent=" + encodeURIComponent(since)); return Array.isArray(j.sales) ? j.sales : null; },
       cancel: async (id) => (await call("POST", "", { op: "cancel", id })).payment,

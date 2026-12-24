@@ -171,6 +171,8 @@ label.f > span, .label { font-family: var(--f-mono); font-weight: 700; font-size
 .sum.total { font-family: var(--f-display); font-size: 30px; color: var(--red); padding-top: 6px; border-top: 1px solid var(--gold); margin-top: 4px; align-items: baseline; }
 .sum.total span:last-child { font-family: var(--f-mono); font-weight: 700; font-size: 26px; }
 .sums .btn.big { margin-top: 8px; }
+.readertimes { width: 100%; border-collapse: collapse; font-size: 15px; }
+.readertimes th, .readertimes td { text-align: left; padding: 9px 8px; border-bottom: 1px solid #d9c9a3; font-variant-numeric: tabular-nums; }
 
 /* Customers */
 .page { height: 100%; overflow: auto; padding-block: 32px 48px; padding-left: max(20px, env(safe-area-inset-left, 0px)); padding-right: max(20px, env(safe-area-inset-right, 0px)); }
@@ -710,7 +712,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
   const CARD_PENDING = "bespoke-card-pending";   // a reader sale that was still waiting, in case the app closes
   function startSync() {
     if (!window.CustomerSync || !IN_APP) return;
-    if (window.CardPay) { card = window.CardPay.createCardPay({ base: link.base, key: link.key }); if (link.key) card.check().then(checkCardLeftover); }
+    if (window.CardPay) { card = window.CardPay.createCardPay({ base: link.base, key: link.key }); if (link.key) card.check().then(() => { if (UI.view === "register") refreshTape(); return checkCardLeftover(); }); }
     if (G) { gifts = G.createGiftCerts({ base: link.base, key: link.key, adapter: { state: () => giftState, saveState: (st) => { giftState = st; writeLocal(); } } }); if (link.key) gifts.check().then(() => gifts.flush()).catch(() => {}); }
     sync = window.CustomerSync.createSync({
       base: link.base, key: link.key,
@@ -1211,6 +1213,8 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
   const unpriced = () => UI.cart.some((l) => l.tagId && !l.price && !l.paid);
   function tapeHtml() {
     const t = cartTotals();
+    // With the card reader ready, one tap sends the whole sale to it. Cash, splits and the rest use the payment window.
+    const cardNow = UI.cart.length && !unpriced() && t.total > 0 && readerOn({});
     return `
       <div class="top"><h2 class="banner">Current sale</h2>
         <button class="btn small ghost" data-act="cart-disc" ${UI.cart.length ? "" : "disabled"}>Discount</button>
@@ -1233,7 +1237,8 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
         ${t.discount ? `<div class="sum"><span>Discounts${UI.cartDisc && UI.cartDisc.value ? " · " + esc(discLabel(UI.cartDisc)) + " on sale" : ""}</span><span>${m(-t.discount)}</span></div>` : ""}
         <div class="sum total"><span>Total</span><span>${m(t.total)}</span></div>
         ${unpriced() ? `<p class="small" style="margin:6px 0 0;color:var(--red)">Tap <b>Set price</b> on each alteration before taking payment.</p>` : ""}
-        <button class="btn primary big" data-act="charge" ${UI.cart.length && !unpriced() ? "" : "disabled"}>${UI.cart.length && t.total === 0 ? "Finish sale" : `Take payment · ${m(t.total)}`}</button>
+        ${cardNow ? `<button class="btn primary big" data-act="charge-card">Card · send ${m(t.total)}</button>` : ""}
+        <button class="btn ${cardNow ? "" : "primary "}big" data-act="charge" ${UI.cart.length && !unpriced() ? "" : "disabled"}>${UI.cart.length && t.total === 0 ? "Finish sale" : `${cardNow ? "Other payment" : "Take payment"} · ${m(t.total)}`}</button>
       </div>`;
   }
 
@@ -1245,13 +1250,18 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
   }
   // Tags tab: every open tag, soonest due first, grouped by when it's due.
   // ---------- Settings ----------
-  // One tab for now: Prices. Each alteration on the tag can be given the shop's own price; an empty
+  // Two tabs: Prices and Card reader. Each alteration on the tag can be given the shop's own price; an empty
   // box means the printed price menu (and, for a range like Fix Beading, a price set at the register).
+  const setTabs = () => [["prices", "Prices"], ["reader", "Card reader"]].map(([k, l]) => { const on = (UI.setTab || "prices") === k; return `<button role="tab" data-act="set-tab" data-t="${k}" aria-pressed="${on}" aria-selected="${on}">${l}</button>`; }).join("");
   function settingsView() {
+    if (UI.setTab === "reader") return `<div class="page"><div class="wrap">
+      <div><span class="label">Settings</span><h2>Settings</h2></div>
+      <div class="seg" role="tablist" aria-label="Settings sections">${setTabs()}</div>
+      <div class="setpanel"><h3>How long sales take to reach the reader</h3>${readerTimesHtml()}</div></div></div>`;
     const changed = Object.keys(settings.tagPrices || {}).filter((k) => TAG_ROW[k] && settings.tagPrices[k]).length;
     return `<div class="page"><div class="wrap">
       <div><span class="label">Settings</span><h2>Settings</h2></div>
-      <div class="seg" role="tablist" aria-label="Settings sections"><button role="tab" data-act="set-tab" data-t="prices" aria-pressed="true" aria-selected="true">Prices</button></div>
+      <div class="seg" role="tablist" aria-label="Settings sections">${setTabs()}</div>
       <div class="setpanel">
         <p class="muted" style="margin:0">The price each alteration rings up at when a tag is closed. Changes save as soon as you leave a box. Leave a box empty to use the price menu.</p>
         <p class="muted" style="margin:0">To change the order lines appear on the tag, press and drag the <span class="draghint" aria-hidden="true">⠿</span> handle on a line. Lines stay in their own section.</p>
@@ -1814,6 +1824,22 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
   }
 
   // ---------- the card reader ----------
+  // How long each sale took to hand over, to find what's slow (Settings > Card reader). Kept on this tablet only.
+  const TIMES_KEY = "bespoke-reader-times";
+  const readTimes = () => { try { return JSON.parse(localStorage.getItem(TIMES_KEY) || "[]"); } catch { return []; } };
+  function saveTime(t) { try { localStorage.setItem(TIMES_KEY, JSON.stringify([t, ...readTimes().filter((x) => x.id !== t.id)].slice(0, 40))); } catch {} }
+  const secs = (ms) => (ms == null ? "–" : (ms / 1000).toFixed(1) + " s");
+  function readerTimesHtml() {
+    const list = readTimes(), known = list.filter((t) => t.m360 != null);
+    const avg = (f) => known.length ? secs(known.reduce((a, t) => a + f(t), 0) / known.length) : "–";
+    return `<div class="stats">
+        <div class="stat"><span class="label">Merchant360</span><span class="v num">${avg((t) => t.m360)}</span></div>
+        <div class="stat"><span class="label">Our website</span><span class="v num">${avg((t) => t.web - t.m360)}</span></div>
+        <div class="stat"><span class="label">Tablet's internet</span><span class="v num">${avg((t) => Math.max(0, t.send - t.web))}</span></div></div>
+      <p class="muted small" style="margin:0">Averages for the last ${known.length} sale${known.length === 1 ? "" : "s"} sent to the reader, from the tap until Merchant360 had the sale. The app can't see the reader light up, so any wait after that is Merchant360 reaching the reader.</p>
+      ${list.length ? `<table class="readertimes"><thead><tr><th>Sent</th><th>Handed over</th><th>Merchant360</th><th>Website</th><th>Until paid</th></tr></thead><tbody>${list.map((t) => `<tr><td>${esc(new Date(t.at).toLocaleDateString([], { month: "short", day: "numeric" }))}, ${esc(timeOf(t.at))}</td><td>${secs(t.send)}</td><td>${secs(t.m360)}</td><td>${t.m360 == null ? "–" : secs(t.web - t.m360)}${t.first ? " *" : ""}</td><td>${secs(t.done)}</td></tr>`).join("")}</tbody></table>
+        ${list.some((t) => t.first) ? `<p class="muted small" style="margin:0">* The website had been idle and was starting up, which adds a little time.</p>` : ""}` : `<div class="empty">Sales sent to the card reader show here with their times.</div>`}`;
+  }
   const readerOn = (d) => !!(card && card.state.ready && link.key && !d.manual);
   const readerNoteHtml = (d) => d.readerNote ? `<div class="readernote ${d.readerNote.bad ? "bad" : "good"}" role="status">${esc(d.readerNote.text)}</div>` : "";
   function readerWaitHtml(d) {
@@ -1847,6 +1873,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
     readerStopWatching(); pendingClear();
     const r = d.reader; d.reader = null;
     if (p.status === "succeeded") {
+      if (r.took) saveTime({ ...r.took, done: Date.now() - r.at });
       const st = paymentState(cartTotals().total, d.payments);
       const amount = Math.min(Number.isFinite(p.amount) && p.amount > 0 ? p.amount : r.amount, st.due);
       const desc = window.CardPay.describe(p);
@@ -1935,6 +1962,13 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
     "disc-clear": () => { const d = UI.dialog; if (d.target === "cart") UI.cartDisc = null; else UI.cart[d.target].disc = null; UI.dialog = null; renderDialog(); refreshTape(); },
     "cart-clear": () => { UI.dialog = { type: "confirm", title: "Clear this sale?", text: "Everything on the current sale will be removed. Nothing has been charged.", yes: "Clear sale", run: () => { UI.cart = []; UI.cartDisc = null; releaseTags(); refreshTape(); } }; renderDialog(); },
     "confirm-yes": async () => { const run = UI.dialog.run; UI.dialog = null; renderDialog(); await run(); },
+    "charge-card": () => {
+      if (UI.dialog || !UI.cart.length || unpriced()) return;
+      const total = cartTotals().total; if (!(total > 0)) return;
+      UI.dialog = { type: "pay", payments: [], method: "Card", amount: (total / 100).toFixed(2), ref: "", change: 0 };
+      if (!readerOn(UI.dialog)) return renderDialog();
+      return A["reader-send"]();
+    },
     charge: () => {
       const total = cartTotals().total; UI.dialog = { type: "pay", payments: [], method: "Card", amount: (total / 100).toFixed(2), ref: "", change: 0 }; renderDialog();
       // Is the card reader set up? (The website answers quickly; until then the usual card steps show.)
@@ -1950,9 +1984,13 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
       d.reader = { id: "", amount: amt, at: Date.now(), sending: true, ref: "tab-" + uid() };
       renderDialog();
       try {
+        const began = Date.now();
         const p = await card.start(amt, d.reader.ref, tagNos.length ? "Tag " + tagNos.map((n) => "#" + n).join(", ") : "Bespoke Tailoring sale");
+        const tm = p.timing || {};
+        const took = { id: p.id, at: new Date(began).toISOString(), send: Date.now() - began, web: tm.total ?? null, m360: tm.m360 ?? null, ...(tm.first ? { first: true } : {}) };
+        saveTime(took);
         if (UI.dialog !== d || !d.reader) return;
-        Object.assign(d.reader, { id: p.id, sending: false }); pendingSave(d.reader); renderDialog();
+        Object.assign(d.reader, { id: p.id, sending: false, took }); pendingSave(d.reader); renderDialog();
         if (p.status !== "pending") return readerUpdate(p.id, p);
         readerWatchStart(d);
       } catch (e) {
@@ -2006,9 +2044,11 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
       renderDialog();
     },
     "pay-method": (el) => {
-      const d = UI.dialog; if (d.reader) return; d.method = el.dataset.m; d.readerNote = null;
+      const d = UI.dialog; if (d.reader) return; const was = d.method; d.method = el.dataset.m; d.readerNote = null;
       const st = paymentState(cartTotals().total, d.payments);
       d.amount = d.method === "Cash" ? "" : (st.due / 100).toFixed(2); d.ref = "";
+      // Changed to Card from another way to pay: send the whole amount right away. Once part is paid, Send stays its own tap.
+      if (was !== "Card" && d.method === "Card" && !d.payments.length && readerOn(d) && st.due > 0) return A["reader-send"]();
       renderDialog();
     },
     "cash-quick": (el) => { UI.dialog.amount = (Number(el.dataset.v) / 100).toFixed(2); A["pay-add"](); },
@@ -2109,7 +2149,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
     "tag-save-close": async () => { const t = await storeTag(); if (!t) return; UI.dialog = null; closeTag(t); },
     "tag-close": (el) => { const t = tags.find((x) => x.id === el.dataset.id); if (t) closeTag(t); },
     "tag-discard": () => { UI.dialog = null; render(); },
-    "set-tab": () => {},
+    "set-tab": (el) => { UI.setTab = el.dataset.t; render(); },
     "order-reset": () => {
       UI.dialog = { type: "confirm", title: "Put the lines back in order?", text: "Every section of the tag goes back to the order on the shop's paper tag.", yes: "Use the paper tag's order",
         run: async () => { settings.tagOrder = {}; await saveSettings(); render(); toast("The tag is back in the paper tag's order."); } };
@@ -2164,7 +2204,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
       link = { base, key }; writeLocal();
       if (!sync) return toast("The customer list connects in the installed tablet app.", true);
       sync.configure({ base, key }); if (changedKey) sync.reset();
-      if (card) { card.configure({ base, key }); card.check(); }
+      if (card) { card.configure({ base, key }); card.check().then(() => { if (UI.view === "register") refreshTape(); }); }
       if (gifts) { gifts.configure({ base, key }); gifts.check(); }
       if (tagSync) { tagSync.configure({ base, key }); if (changedKey) tagSync.reset(); }
       if (hub) hub.configure({ base, key });

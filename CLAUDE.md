@@ -131,6 +131,14 @@ the **Customer list** status button at the top of the screen (both apps work the
 - Merchant360's live card-present processing is waiting on their certification; until then a live key
   answers 503 and the apps explain it and fall back to keying it in.
 
+- One tap (1.25, tablet): when the reader is ready, the sale panel has "Card · send $x" (`charge-card`), which
+  opens the payment window and sends the whole total. "Other payment" is the old window (split, cash...).
+- Timing (1.25, tablet): each send's times go in localStorage `bespoke-reader-times` (last 40), shown in
+  Settings > Card reader. The website answers `timing: { m360, total, first? }` on `start` and logs it.
+- Direct over the shop's Wi-Fi (Merchant360 "Local network", beta): looked into on Dec 24, 2026, not built.
+  Needs POS Listener or Payment service mode, switched on by Electronic Payments, a native Android plugin
+  (pinned certificate, pairing code), and same-reference fallback to the website. Decide from the timings.
+
 ## Card sales typed on the terminal (1.25, tablet)
 
 - Register > "+ Card sale typed on the terminal" records a card payment already approved on the
