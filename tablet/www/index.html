@@ -126,6 +126,26 @@ label.f > span, .label { font-family: var(--f-mono); font-weight: 700; font-size
 .list .no { font-family: var(--f-mono); font-weight: 700; color: var(--red); }
 .list .what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list .amt { font-family: var(--f-mono); font-weight: 700; text-align: right; }
+.list .salerow { display: flex; align-items: center; border-top: 1px solid var(--rule); }
+.list .salerow:first-child { border-top: 0; }
+.list .salerow.need { background: var(--gold-soft); }
+.list .salerow > button:first-child { flex: 1; min-width: 0; border-top: 0; }
+.list .salerow > button.match { display: inline-flex; width: auto; flex: none; min-height: 44px; margin-right: 12px; padding: 6px 14px; border: 2px solid var(--red); background: var(--red); }
+.matchbox { display: grid; gap: 8px; max-height: 42vh; overflow: auto; align-content: start; }
+.matchbox .label .n { color: var(--brown); }
+.mlist { border: 2px solid var(--red); }
+.mrow { display: grid; grid-template-columns: 26px 1fr auto; gap: 14px; align-items: center; width: 100%; text-align: left; border: 0; border-top: 1px solid var(--rule); background: var(--card); color: var(--ink); padding: 10px 14px; min-height: 60px; cursor: pointer; font: inherit; }
+.mrow:first-child { border-top: 0; }
+.mrow i { width: 26px; height: 26px; border: 2px solid var(--ink); display: grid; place-items: center; }
+.mrow[aria-pressed="true"] { background: var(--good-soft); }
+.mrow[aria-pressed="true"] i { background: var(--good); border-color: var(--good); }
+.mrow[aria-pressed="true"] i::after { content: ""; width: 7px; height: 13px; border: solid var(--bg); border-width: 0 3px 3px 0; transform: rotate(45deg) translate(-1px, -2px); }
+.mrow .who { min-width: 0; display: grid; }
+.mrow .who b { font-family: var(--f-display); font-weight: 400; font-size: 20px; }
+.mrow .who .small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mrow .money { font-weight: 700; font-size: 18px; }
+.matchfoot { display: grid; gap: 12px; }
+.matchnote { padding: 10px 12px; background: var(--gold-soft); border-left: 4px solid var(--gold); }
 .list button.void .what, .list button.void .amt { text-decoration: line-through; color: var(--brown); }
 
 /* Current sale */
@@ -978,6 +998,117 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
     </div>`;
   }
 
+  // One finished sale. A card sale typed on the terminal gets a button to match it to its tag.
+  function saleRowHtml(s, withDay) {
+    const when = (withDay ? new Date(s.date).toLocaleDateString([], { month: "short", day: "numeric" }) + ", " : "") + timeOf(s.date);
+    const need = s.needsTag && !s.voided;
+    const what = [s.customer && s.typed ? custName(s.customer) : "", s.tagNos && s.tagNos.length && s.typed ? "Tag " + s.tagNos.map((n) => "#" + n).join(", ") : "", s.lines.map((l) => l.name).join(", ")].filter(Boolean).join(" · ");
+    return `<div class="salerow${need ? " need" : ""}"><button class="${s.voided ? "void" : ""}" data-act="sale-open" data-id="${esc(s.id)}">
+        <span class="no">${recNo(s)}</span>
+        <span class="what">${when} · ${esc(what)}${s.voided ? " · voided" : ""}</span>
+        <span class="amt">${m(s.total)}</span></button>
+      ${need ? `<button class="btn small primary match" data-act="match-open" data-id="${esc(s.id)}">Match to tag</button>` : ""}</div>`;
+  }
+
+  // ---------- card sales typed on the terminal, matched to a tag ----------
+  // What a tag comes to for matching: a tag marked Paid still counts at its full price.
+  const matchPrice = (t) => { const x = tagTotal({ ...t, paid: null }); return { sum: x.sum, unset: x.unset }; };
+  const canMatch = (s) => s && !s.voided && !(s.tagNos && s.tagNos.length) && s.total > 0;
+  const matchTags = (sale) => tags.filter((t) => t.status === "open" && tagLines(t).length && (!sale.customer || t.customerId === sale.customer.id));
+  const matchPicked = (d) => d.pick.map((id) => tags.find((t) => t.id === id)).filter(Boolean);
+  function matchListHtml(d) {
+    const sale = sales.find((x) => x.id === d.id); const q = String(d.q || "").trim();
+    const who = (t) => custName(customers.find((c) => c.id === t.customerId));
+    let list = matchTags(sale).map((t) => { const p = matchPrice(t); return { t, p, same: !p.unset.length && p.sum === sale.total, r: q ? tagRank(t, q) : 0 }; }).filter((x) => x.r >= 0);
+    const order = (a, b) => a.r - b.r || (a.t.finished ? 0 : 1) - (b.t.finished ? 0 : 1) || plain(who(a.t)).localeCompare(plain(who(b.t))) || (a.t.no || 0) - (b.t.no || 0);
+    list.sort(order);
+    if (!list.length) return `<div class="empty">${q ? `No open tag matches “${esc(q)}”.` : "There are no open tags to match."}</div>`;
+    const first = matchPicked(d)[0];
+    const row = (x) => `<button class="mrow" data-act="match-pick" data-id="${esc(x.t.id)}" aria-pressed="${d.pick.includes(x.t.id)}"><i></i>
+        <span class="who"><b>${esc(who(x.t))}</b><span class="muted small">Tag ${tagNo(x.t)} · ${x.t.finished ? "Finished" : esc(dueText(x.t))}${x.t.paid ? " · marked Paid" : ""} · ${esc(tagLines(x.t).map((l) => (l.qty > 1 ? l.qty + " × " : "") + l.name).join(", "))}</span></span>
+        <span class="money">${m(x.p.sum)}${x.p.unset.length ? "+" : ""}</span></button>`;
+    const group = (title, l) => l.length ? `<span class="label">${title} <span class="n">${l.length}</span></span><div class="mlist">${l.map(row).join("")}</div>` : "";
+    const mine = first ? list.filter((x) => x.t.customerId === first.customerId) : [];
+    const rest = list.filter((x) => !mine.includes(x));
+    return group(first ? esc(who(first)) : "", mine) + group(`Same amount, ${m(sale.total)}`, rest.filter((x) => x.same)) + group("Other open tags", rest.filter((x) => !x.same).slice(0, 60));
+  }
+  // Where the sale and the chosen tags stand: exact, short (the tags cost more) or over.
+  function matchState(d) {
+    const sale = sales.find((x) => x.id === d.id), picked = matchPicked(d);
+    let sum = 0; const unset = [];
+    for (const t of picked) { const p = matchPrice(t); sum += p.sum; for (const l of tagLines(t)) if (!linePrice(l)) unset.push(l.name); }
+    const fill = unset.length && sale.total > sum ? sale.total - sum : 0;   // unpriced lines take what's left
+    return { sale, picked, sum, unset, fill, diff: sale.total - sum - fill };
+  }
+  function matchFootHtml(d) {
+    const x = matchState(d);
+    if (!x.picked.length) return `<p class="muted" style="margin:0">Tap the tag this ${m(x.sale.total)} was for. If it paid for more than one tag, tap each one.</p>
+      <div class="foot">${x.sale.needsTag ? `<button class="btn ghost left" data-act="match-none">It isn't for a tag</button>` : ""}<button class="btn" data-act="close">Later</button></div>`;
+    const keep = d.keep != null ? d.keep : !x.picked.every((t) => t.finished);
+    const short = -x.diff, many = x.picked.length > 1;
+    const note = x.diff === 0 ? (x.fill ? `${esc(x.unset.join(", "))} had no price, so ${x.unset.length > 1 ? "they take" : "it takes"} the other ${m(x.fill)}.` : `The amounts match: ${m(x.sale.total)}.`)
+      : x.diff > 0 ? `The customer paid <b>${m(x.diff)} more</b> than ${many ? "these tags come" : "this tag comes"} to. The extra stays on the receipt as its own line.`
+      : `The customer paid <b>${m(short)} less</b> than the ${m(x.sum)} on ${many ? "these tags" : "this tag"}.`;
+    return `<div class="matchnote">${note}</div>
+      <div class="choice two"><button data-act="match-keep" data-v="" aria-pressed="${!keep}">Picked up: close ${many ? "tags" : "tag"}</button><button data-act="match-keep" data-v="1" aria-pressed="${keep}">Paid ahead: keep ${many ? "them" : "it"} open</button></div>
+      <div class="foot"><button class="btn" data-act="close">Later</button>${x.diff < 0
+        ? `<button class="btn" data-act="match-go" data-how="owed" ${UI.cart.length ? "disabled" : ""}>Take the other ${m(short)} now</button><button class="btn primary" data-act="match-go" data-how="disc">Give ${m(short)} off</button>`
+        : `<button class="btn primary" data-act="match-go">Match to ${many ? "these tags" : "Tag " + tagNo(x.picked[0])}</button>`}</div>`;
+  }
+  const refreshMatch = () => { const d = UI.dialog, a = document.getElementById("match-list"), b = document.getElementById("match-foot"); if (a) a.innerHTML = matchListHtml(d); if (b) b.innerHTML = matchFootHtml(d); };
+  // Put the tags' alterations on the sale. The amount paid, the date and the receipt number never change.
+  async function applyMatch(d, how) {
+    const x = matchState(d); const { sale, picked } = x;
+    if (!canMatch(sale) || !picked.length || picked.some((t) => t.status !== "open")) { UI.dialog = null; render(); return toast("That tag or sale changed in the meantime. Try matching again.", true); }
+    if (x.diff < 0 && !how) return;
+    const keep = d.keep != null ? d.keep : !picked.every((t) => t.finished);
+    const c = customers.find((y) => y.id === picked[0].customerId);
+    let fill = x.fill; const lines = [];
+    for (const t of picked) {
+      for (const l of tagLines(t)) {
+        let price = linePrice(l), qty = l.qty, name = l.name;
+        if (!price && fill) { price = fill; fill = 0; if (qty > 1) { name = `${qty} × ${name}`; qty = 1; } }
+        lines.push({ name, qty, price, disc: null, fixed: false, ...(l.measure ? { measure: l.measure } : {}), tagId: t.id });
+      }
+      const rush = rushOf(t); if (rush) lines.push({ name: `Rush: ${rush[1]}`, qty: 1, price: rush[2] * 100, disc: null, fixed: false, tagId: t.id });
+    }
+    const short = Math.max(0, -x.diff), cartDisc = short && how === "disc" ? { type: "$", value: short } : null;
+    const t = totals(lines, cartDisc); lines.forEach((l, i) => { l.net = t.perLine[i]; });
+    if (x.diff > 0) lines.push({ name: "Extra paid on the terminal", qty: 1, price: x.diff, disc: null, fixed: false, net: x.diff });
+    if (short && how === "owed") lines.push({ name: "Balance rung up separately", qty: 1, price: -short, disc: null, fixed: false, net: -short });
+    const before = { lines: sale.lines, subtotal: sale.subtotal, discount: sale.discount, cartDisc: sale.cartDisc || null, customer: sale.customer || null, needsTag: !!sale.needsTag };
+    Object.assign(sale, { lines, cartDisc, subtotal: lines.reduce((a, l) => a + l.price * l.qty, 0), discount: t.discount,
+      customer: c ? { id: c.id, name: c.name, phone: c.phone, email: c.email } : sale.customer || null, tagNos: picked.map((y) => y.no),
+      match: { at: new Date().toISOString(), before, tags: picked.map((y) => ({ id: y.id, paid: y.paid || null, keep })) } });
+    delete sale.needsTag;
+    for (const tg of picked) {
+      if (keep) tg.paid = sale.date;
+      else Object.assign(tg, { status: "closed", closedAt: sale.date, saleId: sale.id, receiptNo: sale.no, total: lines.reduce((a, l) => a + (l.tagId === tg.id ? l.net : 0), 0) });
+    }
+    UI.dialog = null;
+    if (short && how === "owed") {
+      UI.cart = [{ key: uid(), name: `Balance on Tag ${picked.map((y) => "#" + y.no).join(", ")}`, measure: "", qty: 1, price: short, disc: null }];
+      UI.cartCustomer = sale.customer; UI.view = "register";
+    }
+    for (const tg of picked) saveDoc("tags", tg);
+    if (sync && sale.customer && !before.customer) sync.sale(custOf(sale.customer), recNo(sale), sale.total, dayOf(sale.date), "Tag " + sale.tagNos.map((n) => "#" + n).join(", "));
+    render(); await saveSale(sale);
+    toast(`Receipt ${recNo(sale)} is matched to ${custName(c)}'s tag ${sale.tagNos.map((n) => "#" + n).join(", ")}.${short && how === "owed" ? ` Now take the other ${m(short)}.` : keep ? " It's marked Paid and stays open until pickup." : ""}`);
+  }
+  async function undoMatch(sale) {
+    const mt = sale.match; if (!mt) return;
+    for (const x of mt.tags) {
+      const tg = tags.find((t) => t.id === x.id); if (!tg) continue;
+      if (x.keep) { if (tg.status === "open" && tg.paid === sale.date) { if (x.paid) tg.paid = x.paid; else delete tg.paid; } }
+      else if (tg.status === "closed" && tg.saleId === sale.id) { tg.status = "open"; for (const k of ["closedAt", "saleId", "receiptNo", "total"]) delete tg[k]; if (x.paid) tg.paid = x.paid; }
+      saveDoc("tags", tg);
+    }
+    if (sync && sale.customer && !mt.before.customer) sync.void(custOf(sale.customer), recNo(sale));
+    const { needsTag, ...back } = mt.before;
+    Object.assign(sale, back, { tagNos: [] }); if (needsTag) sale.needsTag = true; delete sale.match;
+    render(); await saveSale(sale);
+  }
+
   function shelfHtml() {
     if (!ready) return `<div class="empty">Opening the register…</div>`;
     const svc = settings.services || [];
@@ -985,6 +1116,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
         <span class="cat">${s.fixed ? "Made to measure" : "Alteration"}</span><span class="nm">${esc(s.name)}</span><span class="price">${m(s.price)}</span></span></button>`).join("");
     const todays = sales.filter((s) => dayOf(s.date) === today());
     const live = todays.filter((s) => !s.voided);
+    const older = sales.filter((s) => s.needsTag && !s.voided && dayOf(s.date) !== today());
     const taken = live.reduce((a, s) => a + s.total, 0);
     const pieces = live.reduce((a, s) => a + s.lines.reduce((x, l) => x + l.qty, 0), 0);
     return `
@@ -994,16 +1126,14 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
       </div>
       ${svc.length ? "" : `<p class="muted small" style="margin:0">Tap <b>Edit buttons</b> to add your usual alterations with their prices, so they ring up in one tap.</p>`}
       <div class="today">
-        <div class="head"><span class="label">Today on this tablet</span></div>
+        <div class="head"><span class="label">Today on this tablet</span><button class="btn small ghost" data-act="term-new">+ Card sale typed on the terminal</button></div>
         <div class="stats">
           <div class="stat"><span class="label">Sales</span><span class="v num">${live.length}</span></div>
           <div class="stat"><span class="label">Taken in</span><span class="v num">${m(taken)}</span></div>
           <div class="stat"><span class="label">Pieces</span><span class="v num">${pieces}</span></div>
         </div>
-        ${todays.length ? `<div class="list">${todays.map((s) => `<button class="${s.voided ? "void" : ""}" data-act="sale-open" data-id="${esc(s.id)}">
-            <span class="no">${recNo(s)}</span>
-            <span class="what">${timeOf(s.date)} · ${esc(s.lines.map((l) => l.name).join(", "))}${s.voided ? " · voided" : ""}</span>
-            <span class="amt">${m(s.total)}</span></button>`).join("")}</div>`
+        ${older.length ? `<span class="label">From earlier days, still need a tag</span><div class="list">${older.map((s) => saleRowHtml(s, true)).join("")}</div>` : ""}
+        ${todays.length ? `<div class="list">${todays.map((s) => saleRowHtml(s)).join("")}</div>`
           : `<div class="empty">No sales yet today. Finished sales show here so you can pull up the receipt again.</div>`}
       </div>`;
   }
@@ -1449,6 +1579,8 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
             ${d.fresh && rec.change ? `<p class="due change-due"><span>Change due</span><span class="money">${m(rec.change)}</span></p>` : ""}</div>
           <button class="btn" data-act="rc-copy">Copy receipt text</button>
           <p class="muted small" style="margin:0">Paste it into a text or email to send the customer their receipt.</p>
+          ${!d.fresh && canMatch(rec) ? `<button class="btn primary" data-act="match-open" data-id="${esc(rec.id)}">Match to tag</button>` : ""}
+          ${!d.fresh && rec.match && !rec.voided ? `<button class="btn ghost" data-act="match-undo" style="justify-self:start">Wrong tag? Undo the match</button>` : ""}
           ${!d.fresh && !rec.voided ? `<button class="btn ghost" data-act="rc-void" style="justify-self:start">Void this sale</button>` : ""}
           <div class="foot">${d.fresh ? `<button class="btn primary" data-act="close">Start next sale</button>` : `<button class="btn" data-act="close">Close</button>`}</div>
         </div></div>`, true);
@@ -1466,6 +1598,20 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
           : link.key ? `<p class="small muted" style="margin:0">New tablet, or lost this one's data? <button class="btn ghost small" data-act="hub-restore">Restore this tablet from the website…</button></p>` : ""}
         <div class="foot">${link.key ? `<button class="btn ghost left" data-act="link-off">Disconnect</button>` : ""}<button class="btn" data-act="close">Close</button>
           ${link.key ? `<button class="btn" data-act="link-sync">Sync now</button>` : ""}<button class="btn primary" data-act="link-save">${link.key ? "Save" : "Connect"}</button></div>`);
+    }
+    if (d.type === "term") {
+      return wrap(`<h2>Card sale typed on the terminal</h2>
+        <p style="margin:0">Record a card payment that's already approved on the terminal. Nothing gets charged from here.</p>
+        <label class="f"><span>Amount paid</span><input type="text" id="term-amt" class="money" inputmode="decimal" autocomplete="off" placeholder="0.00" style="max-width:200px;font-size:26px" value="${esc(d.amount)}" data-in="dlg" data-k="amount" autofocus></label>
+        <label class="f"><span>Last 4 of the card or approval code (optional)</span><input type="text" id="term-ref" autocomplete="off" style="max-width:240px" value="${esc(d.ref)}" data-in="dlg" data-k="ref"></label>
+        <div class="foot"><button class="btn" data-act="close">Cancel</button><button class="btn primary" data-act="term-save">Save and match to a tag</button></div>`);
+    }
+    if (d.type === "match") {
+      const sale = sales.find((x) => x.id === d.id); if (!sale) return "";
+      return wrap(`<div><span class="label">Receipt ${recNo(sale)} · ${dateLong(sale.date)}</span><h2>Which tag was ${m(sale.total)} for?</h2></div>
+        ${searchBox("match-q", "matchq", d.q || "", "Find a tag by name, phone or tag number")}
+        <div class="matchbox" id="match-list">${matchListHtml(d)}</div>
+        <div id="match-foot" class="matchfoot">${matchFootHtml(d)}</div>`, true);
     }
     if (d.type === "confirm") {
       return wrap(`<h2>${esc(d.title)}</h2><p style="margin:0">${d.text}</p>
@@ -2006,6 +2152,36 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
       UI.dialog = null; renderDialog(); refreshTape();
       if (keep) { settings.tagPrices[l.tagKey] = price; await saveSettings(); toast(`${l.name} will ring up at ${m(price)} from now on.`); }
     },
+    "term-new": () => { UI.dialog = { type: "term", amount: "", ref: "" }; renderDialog(); },
+    "term-save": async () => {
+      const d = UI.dialog; if (!d || d.type !== "term") return;
+      const amount = toCents(d.amount);
+      if (!(amount > 0)) return toast("Enter the amount that was paid.", true);
+      const ref = String(d.ref || "").trim().slice(0, 40);
+      const sale = { id: uid(), no: settings.nextReceipt++, date: new Date().toISOString(), device: "tablet", typed: true, needsTag: true,
+        lines: [{ name: "Card sale typed on the terminal", qty: 1, price: amount, disc: null, fixed: false, net: amount }], customer: null, tagNos: [],
+        cartDisc: null, subtotal: amount, discount: 0, total: amount, payments: [{ method: "Card", amount, ...(ref ? { ref } : {}) }], change: 0, voided: false };
+      sales.unshift(sale);
+      UI.dialog = { type: "match", id: sale.id, pick: [], q: "" };
+      render(); renderDialog();
+      await saveSale(sale); await saveSettings();
+    },
+    "match-open": (el) => { if (!canMatch(sales.find((x) => x.id === el.dataset.id))) return; UI.dialog = { type: "match", id: el.dataset.id, pick: [], q: "" }; renderDialog(); },
+    "match-pick": (el) => {
+      const d = UI.dialog, id = el.dataset.id, t = tags.find((x) => x.id === id); if (!t) return;
+      const first = matchPicked(d)[0];
+      if (d.pick.includes(id)) d.pick = d.pick.filter((x) => x !== id);
+      else d.pick = first && first.customerId === t.customerId ? [...d.pick, id] : [id];   // one customer per sale
+      d.keep = null; refreshMatch();
+    },
+    "match-keep": (el) => { UI.dialog.keep = !!el.dataset.v; refreshMatch(); },
+    "match-go": (el) => applyMatch(UI.dialog, el.dataset.how || ""),
+    "match-none": async () => { const s = sales.find((x) => x.id === UI.dialog.id); delete s.needsTag; UI.dialog = null; render(); await saveSale(s); toast(`Receipt ${recNo(s)} stays as a sale without a tag.`); },
+    "match-undo": () => {
+      const s = sales.find((x) => x.id === UI.dialog.id);
+      UI.dialog = { type: "confirm", title: `Undo the match on receipt ${recNo(s)}?`, text: `The sale stays, and tag ${s.tagNos.map((n) => "#" + n).join(", ")} goes back to how it was. Nothing is refunded.`, yes: "Undo match", run: async () => { await undoMatch(s); toast(`Receipt ${recNo(s)} can be matched again.`); } };
+      renderDialog();
+    },
     "sale-open": (el) => { UI.dialog = { type: "receipt", id: el.dataset.id }; renderDialog(); },
     "rc-copy": () => {
       const rec = sales.find((x) => x.id === UI.dialog.id); const text = receiptText(rec);
@@ -2193,6 +2369,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
   document.addEventListener("input", (ev) => {
     const el = ev.target; const kind = el.dataset.in;
     if (kind === "custq") { UI.custQ = el.value; const w = document.getElementById("who-list"); if (w) w.innerHTML = whoListHtml(); clearBtn(el); return; }
+    if (kind === "matchq") { UI.dialog.q = el.value; refreshMatch(); clearBtn(el); return; }
     if (kind === "tagq") { UI.tagQ = el.value; UI.tagLetter = ""; refreshTags(); clearBtn(el); return; }
     if (!kind || !UI.dialog) return;
     if (kind === "tagp") {
@@ -2238,7 +2415,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
     if (ev.key === "Escape" && UI.dialog && UI.dialog.type !== "tag") return A.close();
     if (ev.key === "Enter" && ev.target.dataset && ev.target.dataset.in === "price") { ev.preventDefault(); ev.target.blur(); return; }
     if (ev.key !== "Enter" || !UI.dialog || ev.target.tagName !== "INPUT" || ev.target.type === "checkbox") return;
-    const go = { custom: "custom-add", disc: "disc-apply", pay: "pay-add", "edit-svc": "svc-save", cust: "cust-save" }[UI.dialog.type];
+    const go = { custom: "custom-add", disc: "disc-apply", pay: "pay-add", "edit-svc": "svc-save", cust: "cust-save", term: "term-save" }[UI.dialog.type];
     if (go) { ev.preventDefault(); A[go](); }
   });
 

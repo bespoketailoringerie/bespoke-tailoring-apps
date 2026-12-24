@@ -131,6 +131,23 @@ the **Customer list** status button at the top of the screen (both apps work the
 - Merchant360's live card-present processing is waiting on their certification; until then a live key
   answers 503 and the apps explain it and fall back to keying it in.
 
+## Card sales typed on the terminal (1.25, tablet)
+
+- Register > "+ Card sale typed on the terminal" records a card payment already approved on the
+  terminal: a normal sale with `typed: true` and `needsTag: true`. It shows in the sales list with
+  "Match to tag" (from any day, until matched or marked "It isn't for a tag").
+- Matching (`applyMatch`) puts the tags' lines and customer on the sale; its total, payment, date and
+  receipt number never change. Tags close, or stay open marked Paid. Paid less = a discount, or the
+  balance is rung up next; paid more = an "Extra paid on the terminal" line. `sale.match` keeps what's
+  needed for `undoMatch`. The customer's spending is only sent once matched.
+- Merchant360 doesn't tell us about these sales yet. If its API can list them, add them as the same
+  kind of sale (`typed`, `needsTag`) and the rest works as is.
+
+## Waiting changes
+
+- The `next` branch holds everything built since 1.24.0 but not released (it includes `hub2`). The
+  owner says when to publish. Check it, and VERSION on it, before publishing anything from `main`.
+
 ## Cash drawer
 
 - The shop's drawer is a Volcora on a USB trigger box (RJ11 drawer cable into the box, box into the
